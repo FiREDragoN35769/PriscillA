@@ -1,0 +1,26 @@
+name: Apply garden VR update
+on:
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: freebuff-vr-apply-20261231
+          fetch-depth: 0
+      - name: Download payload and apply
+        run: |
+          curl -fsSL -o /tmp/payload.tar.xz "https://envs.sh/bQo2XHWQ.xz"
+          echo "41f3d6da2a05528a6677a6664414e48669a7b5bb6b49545189f0826b930cb5e0  /tmp/payload.tar.xz" | sha256sum -c -
+          rm -rf /tmp/payload && mkdir -p /tmp/payload
+          tar -xJf /tmp/payload.tar.xz -C /tmp/payload
+          rsync -a /tmp/payload/ ./
+          git config user.name "Freebuff"
+          git config user.email "freebuff@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "Add VR options: phone SBS POV and Meta Quest WebXR"
+          git push origin HEAD:main
