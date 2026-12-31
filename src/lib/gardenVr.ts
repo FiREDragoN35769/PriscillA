@@ -1,6 +1,7 @@
 /**
  * Shared VR helpers for the Garden stage.
  * Phone mode renders two eye pictures side by side (SBS) for a phone headset.
+ * Phone head tracking uses the phone motion sensor to turn the view.
  * Meta Quest mode uses WebXR immersive-vr and is driven from the stage.
  * Pure functions only, so the rules can be tested without a device.
  */
@@ -32,8 +33,21 @@ export interface SbsLook {
   pitch: number;
 }
 
+/** Phone motion sensor values from a deviceorientation event, in degrees. */
+export interface PhoneTilt {
+  alpha?: number | null;
+  beta?: number | null;
+  gamma?: number | null;
+}
+
+/** Head tracking calibration: the view at the start, and the phone pose at the start. */
+export interface HeadLookState {
+  base: SbsLook;
+  device: SbsLook;
+}
+
 export const SBS_MAX_PITCH = 1.2;
-export const SBS_INSTRUCTIONS = "Move your phone or drag the screen to look. Tap the companion to wave, tap furniture to sit, tap your scan to greet it, or tap the floor to walk there.";
+export const SBS_INSTRUCTIONS = "Head tracking uses your phone motion sensor. Move your phone to look around. Drag the screen to look too. Tap the companion to wave, tap furniture to sit, tap your scan to greet it, or tap the floor to walk there.";
 export const XR_INSTRUCTIONS = "Point a controller at the companion to wave, at furniture to sit, at your body scan to greet it, or at the floor to walk there. Use the thumbstick to move and turn.";
 
 /**
@@ -79,6 +93,98 @@ export function dragSbsLook(look: SbsLook, dx: number, dy: number, sensitivity =
   return {
     yaw: look.yaw + (Number.isFinite(dx) ? dx : 0) * gain,
     pitch: Math.max(-SBS_MAX_PITCH, Math.min(SBS_MAX_PITCH, look.pitch + (Number.isFinite(dy) ? dy : 0) * gain)),
+  };
+}
+
+type Quat = { x: number; y: number; z: number; w: number };
+
+function quatMultiply(a: Quat, b: Quat): Quat {
+  return {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+}
+
+function quatAxis(axis: "x" | "y" | "z", angle: number): Quat {
+  const half = angle / 2;
+  const s = Math.sin(half);
+  const c = Math.cos(half);
+  if (axis === "x") return { x: s, y: 0, z: 0, w: c };
+  if (axis === "y") return { x: 0, y: s, z: 0, w: c };
+  return { x: 0, y: 0, z: s, w: c };
+}
+
+function clampPitch(pitch: number): number {
+  if (!Number.isFinite(pitch)) return 0;
+  return Math.max(-SBS_MAX_PITCH, Math.min(SBS_MAX_PITCH, pitch));
+}
+
+/** Keep a yaw angle in the range from minus Pi to Pi. */
+export function wrapYaw(angle: number): number {
+  if (!Number.isFinite(angle)) return 0;
+  let value = angle;
+  while (value > Math.PI) value -= Math.PI * 2;
+  while (value < -Math.PI) value += Math.PI * 2;
+  return value;
+}
+
+/**
+ * Convert phone head pose to a look direction. The math matches the standard
+ * device orientation camera: alpha, beta and gamma are in degrees, and screen
+ * angle is the screen rotation in degrees. Returns null when the event has no
+ * usable sensor data.
+ */
+export function phoneHeadLook(tilt: PhoneTilt, screenAngleDeg = 0): SbsLook | null {
+  const { alpha, beta, gamma } = tilt;
+  if (typeof alpha !== "number" || typeof beta !== "number" || typeof gamma !== "number") return null;
+  if (!Number.isFinite(alpha) || !Number.isFinite(beta) || !Number.isFinite(gamma)) return null;
+  const deg = Math.PI / 180;
+  const a = alpha * deg;
+  const b = beta * deg;
+  const g = gamma * deg;
+  const screen = (Number.isFinite(screenAngleDeg) ? screenAngleDeg : 0) * deg;
+  // Euler order YXZ, then the -90 degree X correction that makes a phone held
+  // upright look straight ahead, then the screen rotation.
+  const euler = quatMultiply(quatMultiply(quatAxis("y", a), quatAxis("x", b)), quatAxis("z", -g));
+  const correction: Quat = { x: -Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 };
+  const q = quatMultiply(quatMultiply(euler, correction), quatAxis("z", -screen));
+  // Forward vector (0, 0, -1) rotated by q.
+  const dx = -2 * (q.x * q.z + q.w * q.y);
+  const dy = -2 * (q.y * q.z - q.w * q.x);
+  const dz = 2 * (q.x * q.x + q.y * q.y) - 1;
+  const yaw = Math.atan2(-dx, -dz);
+  const pitch = clampPitch(Math.asin(Math.max(-1, Math.min(1, dy))));
+  return { yaw, pitch };
+}
+
+/** Set the start view and the phone pose at that moment. */
+export function startHeadLook(base: SbsLook, device: SbsLook): HeadLookState {
+  return {
+    base: { yaw: Number.isFinite(base.yaw) ? base.yaw : 0, pitch: clampPitch(base.pitch) },
+    device: { yaw: Number.isFinite(device.yaw) ? device.yaw : 0, pitch: Number.isFinite(device.pitch) ? device.pitch : 0 },
+  };
+}
+
+/** Add how far the phone turned since the start to the start view. */
+export function applyHeadLook(state: HeadLookState, device: SbsLook): SbsLook {
+  const dYaw = wrapYaw((Number.isFinite(device.yaw) ? device.yaw : state.device.yaw) - state.device.yaw);
+  const dPitch = (Number.isFinite(device.pitch) ? device.pitch : state.device.pitch) - state.device.pitch;
+  return {
+    yaw: state.base.yaw + dYaw,
+    pitch: clampPitch(state.base.pitch + dPitch),
+  };
+}
+
+/** Drag the screen while head tracking is on: move the base view, keep the phone pose. */
+export function shiftHeadLook(state: HeadLookState, dYaw: number, dPitch: number): HeadLookState {
+  return {
+    base: {
+      yaw: wrapYaw(state.base.yaw + (Number.isFinite(dYaw) ? dYaw : 0)),
+      pitch: clampPitch(state.base.pitch + (Number.isFinite(dPitch) ? dPitch : 0)),
+    },
+    device: { ...state.device },
   };
 }
 

@@ -222,3 +222,27 @@ test("VR interaction maps gaze and controller hits to environment actions", () =
   assert.match(vrSupportMessage(true, false), /Phone SBS/i);
   assert.match(vrSupportMessage(true, true), /ready/i);
 });
+
+import { phoneHeadLook, startHeadLook, applyHeadLook, shiftHeadLook } from "../src/lib/gardenVr.ts";
+
+test("phone head tracking maps phone motion to look and calibrates to the start view", () => {
+  assert.equal(phoneHeadLook({ alpha: null, beta: 10, gamma: 0 }), null);
+  assert.equal(phoneHeadLook({ alpha: Number.NaN, beta: 10, gamma: 0 }), null);
+  const front = phoneHeadLook({ alpha: 0, beta: 90, gamma: 0 }, 0);
+  assert.ok(front && Math.abs(front.yaw) < 1e-6 && Math.abs(front.pitch) < 1e-6, "upright phone looks straight ahead");
+  const turned = phoneHeadLook({ alpha: 90, beta: 90, gamma: 0 }, 0);
+  assert.ok(turned && Math.abs(turned.yaw - Math.PI / 2) < 1e-6, "turning phone 90 degrees turns view 90 degrees");
+  const tilted = phoneHeadLook({ alpha: 0, beta: 60, gamma: 0 }, 0);
+  assert.ok(tilted && Math.abs(tilted.pitch + Math.PI / 6) < 1e-6, "tilting phone 30 degrees looks 30 degrees down");
+  const base = { yaw: 0.4, pitch: -0.1 };
+  const cal = startHeadLook(base, front);
+  const moved = applyHeadLook(cal, turned);
+  assert.ok(Math.abs(moved.yaw - (base.yaw + Math.PI / 2)) < 1e-6, "head movement adds to the start view");
+  assert.ok(Math.abs(moved.pitch - base.pitch) < 1e-6);
+  const wrapped = applyHeadLook(startHeadLook(base, { yaw: Math.PI - 0.1, pitch: 0 }), { yaw: -Math.PI + 0.1, pitch: 0 });
+  assert.ok(Math.abs(wrapped.yaw - (base.yaw + 0.2)) < 1e-6, "yaw wraps across the half turn");
+  const shifted = shiftHeadLook(cal, 0.3, 5);
+  assert.ok(Math.abs(shifted.base.yaw - 0.7) < 1e-9);
+  assert.equal(shifted.base.pitch, 1.2, "drag pitch stays clamped");
+  assert.ok(Math.abs(applyHeadLook(shifted, front).yaw - 0.7) < 1e-6);
+});
