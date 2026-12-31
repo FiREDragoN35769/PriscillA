@@ -12,7 +12,7 @@ import { clipFromChat, edenClipLabel } from "@/lib/edenClipLibrary";
 import { readEdenReply } from "@/lib/sin-chat-controls";
 import { edenMemoryPrompt, rememberEdenFact } from "@/lib/edenMemory";
 import { relevantDomainKnowledge } from "@/lib/domainKnowledge";
-import { EdenVoice, applyVoiceChoice, hasNativeEdenVoice, isEdenAndroid } from "@/lib/edenVoice";
+import { EdenVoice, applyVoiceChoice, hasNativeEdenVoice, isEdenAndroid, speakWebReply } from "@/lib/edenVoice";
 import { CHAT_INPUT_EVENT, appendTranscript, consumePendingSharedText, getVoiceInputStatus, readVoiceInputPreference, resolveVoiceInputMode } from "@/lib/sinVoiceInput";
 import { poseLibraryPrompt, poseRequestFromChat, type GardenPoseRequest } from "@/lib/gardenPoseLibrary";
 import { furnitureKnowledgePrompt } from "@/lib/gardenFurniture";
@@ -117,13 +117,12 @@ export function ChatPanel() {
     }
     // Never substitute a web or cloud speech service on Android.
     if (isEdenAndroid() || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(reply);
-    utterance.rate = 1;
-    utterance.onstart = () => animate("talk");
-    utterance.onend = () => animate("idle");
-    utterance.onerror = () => animate("idle");
-    window.speechSynthesis.speak(utterance);
+    const started = speakWebReply(reply, {
+      onStart: () => animate("talk"),
+      onEnd: () => animate("idle"),
+      onError: () => animate("idle"),
+    });
+    if (!started) animate("idle");
   }, [speechEnabled]);
 
   const sendMessage = useCallback(async (override?: string) => {

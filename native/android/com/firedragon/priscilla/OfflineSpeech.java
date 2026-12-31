@@ -1,6 +1,8 @@
 package com.firedragon.priscilla;
 
 import android.content.Context;
+import android.media.AudioManager;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
@@ -26,6 +28,7 @@ final class OfflineSpeech {
     private int generation;
     private volatile boolean ready, starting, closed;
     private volatile String status = "Starting Android voice", voices = "[]", preferredName = "";
+    private volatile String activeFinal = "";
     private volatile float pitch = 1f;
 
     OfflineSpeech(Context context, Result result) {
@@ -135,9 +138,16 @@ final class OfflineSpeech {
         return candidates;
     }
 
+    /** Prefer the chosen voice, then natural or enhanced voices over compact robotic ones. */
     private int priority(Voice voice) {
-        if (voice.getName().equals(preferredName)) return 0;
-        return "US".equals(voice.getLocale().getCountry()) ? 1 : 2;
+        if (voice.getName().equals(preferredName)) return -1000;
+        String name = voice.getName().toLowerCase(Locale.ROOT);
+        int score = "US".equals(voice.getLocale().getCountry()) ? 0 : 100;
+        if (name.contains("neural") || name.contains("natural") || name.contains("enhanced")
+            || name.contains("premium") || name.contains("wavenet") || name.contains("studio")) score -= 30;
+        if (name.contains("compact") || name.contains("espeak") || name.contains("pico")) score += 30;
+        if (name.contains("google")) score -= 4;
+        return score;
     }
 
     private boolean selectVoice() {
@@ -148,26 +158,91 @@ final class OfflineSpeech {
         return false;
     }
 
+    /** Split text into short spoken groups so the voice has a natural rhythm. */
+    private static List<String> sentenceChunks(String text) {
+        String clean = text.replace("```", " ").replace("`", " ").replace("*", " ").replace("#", " ")
+            .replaceAll("\\s+([,.!?;:])", "$1").replaceAll("[ \\t]+", " ").trim();
+        List<String> merged = new ArrayList<>();
+        String carry = "";
+        String[] parts = clean.split("(?<=[.!?…])\\s+");
+        for (String raw : parts) {
+            String piece = raw.trim();
+            if (piece.isEmpty()) continue;
+            String value = carry.isEmpty() ? piece : carry + " " + piece;
+            carry = "";
+            if (value.replaceAll("[^A-Za-z0-9]", "").length() < 14 && value.length() < 28) carry = value;
+            else merged.add(value);
+        }
+        if (!carry.isEmpty()) {
+            if (merged.isEmpty()) merged.add(carry);
+            else merged.set(merged.size() - 1, merged.get(merged.size() - 1) + " " + carry);
+        }
+        if (merged.isEmpty()) merged.add(clean);
+        return merged;
+    }
+
+    private static float prosodyPitch(String part, int index) {
+        if (part.endsWith("?")) return 1.045f;
+        if (part.endsWith("!")) return 1.025f;
+        return index % 2 == 0 ? 1.012f : 0.992f;
+    }
+
+    private static float prosodyRate(String part, int index) {
+        float scale = 1f;
+        if (part.endsWith("?")) scale = 1.015f;
+        else if (part.endsWith("!")) scale = 1.03f;
+        else if (part.endsWith(",") || part.endsWith(";") || part.endsWith(":")) scale = 0.97f;
+        if (part.length() > 130) scale *= 0.97f;
+        return scale;
+    }
+
+    private static int pauseAfter(String part) {
+        if (part.endsWith("…")) return 380;
+        if (part.endsWith("?")) return 310;
+        if (part.endsWith("!")) return 290;
+        if (part.endsWith(",") || part.endsWith(";") || part.endsWith(":")) return 140;
+        return part.length() > 130 ? 260 : 190;
+    }
+
     boolean speak(String text, float rate, float volume, String id) {
         if (closed || !ready || text == null || text.trim().isEmpty()) return false;
         final int attempt = generation;
+        final String finalId = id;
         main.post(() -> {
             if (closed || attempt != generation) return;
             try {
-                if (!selectVoice()) { result.send(id, "No installed offline English voice", true); return; }
-                speech.setPitch(pitch);
-                speech.setSpeechRate(Math.max(.5f, Math.min(1.5f, rate)));
-                android.os.Bundle params = new android.os.Bundle();
-                params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, Math.max(0f, Math.min(1f, volume)));
-                if (speech.speak(text, TextToSpeech.QUEUE_FLUSH, params, id) == TextToSpeech.ERROR)
-                    result.send(id, "Speech output failed", true);
-            } catch (Throwable error) { result.send(id, message(error), true); }
+                if (!selectVoice()) { result.send(finalId, "No installed offline English voice", true); return; }
+                List<String> parts = sentenceChunks(text);
+                float safeRate = Math.max(.5f, Math.min(1.5f, rate));
+                float safeVolume = Math.max(0f, Math.min(1f, volume));
+                Bundle params = new Bundle();
+                params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, safeVolume);
+                params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                activeFinal = finalId + "#" + (parts.size() - 1);
+                for (int i = 0; i < parts.size(); i++) {
+                    String part = parts.get(i);
+                    speech.setPitch(Math.max(.5f, Math.min(2f, pitch * prosodyPitch(part, i))));
+                    speech.setSpeechRate(Math.max(.5f, Math.min(1.5f, safeRate * prosodyRate(part, i))));
+                    int queue = i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
+                    if (speech.speak(part, queue, params, finalId + "#" + i) == TextToSpeech.ERROR) {
+                        result.send(finalId, "Speech output failed", true);
+                        return;
+                    }
+                    if (i < parts.size() - 1) {
+                        try { speech.playSilentUtterance(pauseAfter(part), TextToSpeech.QUEUE_ADD, finalId + "#p" + i); }
+                        catch (Throwable ignored) { /* Older engines just continue without the pause. */ }
+                    }
+                }
+            } catch (Throwable error) { result.send(finalId, message(error), true); }
         });
         return true;
     }
 
     private void finish(int attempt, String id, String value, boolean error) {
-        main.post(() -> { if (!closed && attempt == generation) result.send(id, value, error); });
+        if (id != null && id.contains("#p")) return;
+        String base = id != null && id.contains("#") ? id.substring(0, id.indexOf('#')) : id;
+        boolean last = error || id == null || !id.contains("#") || id.equals(activeFinal);
+        main.post(() -> { if (!closed && attempt == generation && last) result.send(base, value, error); });
     }
 
     void stop() { main.post(() -> { if (speech != null) try { speech.stop(); } catch (Throwable ignored) {} }); }

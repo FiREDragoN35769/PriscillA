@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { registerPlugin, Capacitor } from "@capacitor/core";
 import { Mic, MicOff, Video, VideoOff, PhoneOff } from "lucide-react";
-import { EdenVoice, applyVoiceChoice, hasNativeEdenVoice, isEdenAndroid, type EdenVoiceEvent } from "@/lib/edenVoice";
+import { EdenVoice, applyVoiceChoice, hasNativeEdenVoice, isEdenAndroid, speakWebReply, type EdenVoiceEvent } from "@/lib/edenVoice";
 import { buildEdenSystemPrompt } from "@/lib/edenPersonality";
 import { edenMemoryPrompt } from "@/lib/edenMemory";
 import { readEdenReply } from "@/lib/sin-chat-controls";
@@ -145,7 +145,7 @@ export function EdenVideoCall({ onClose }: { onClose: () => void }) {
       const history = [...transcriptHistory.current, { role: "user" as const, content: humanInput }].slice(-7);
       const payload = JSON.stringify([
         { role: "system", content: buildEdenSystemPrompt() + edenMemoryPrompt() +
-          "\nThis is a voice-only conversation. Reply conversationally and briefly. Do not claim camera sight without a supplied observation." },
+          "\nThis is a voice-only phone call. Talk like a real person on the phone: warm, relaxed, short flowing sentences, contractions, small natural reactions, no lists, no headings and no stiff phrases. Reply conversationally and briefly. Do not claim camera sight without a supplied observation." },
         ...history,
       ]);
       const answer = readEdenReply(await generateEdenChat(payload, () => {
@@ -165,14 +165,14 @@ export function EdenVideoCall({ onClose }: { onClose: () => void }) {
           speaking = true;
         }
         else if (!isEdenAndroid() && "speechSynthesis" in window) {
-          const utterance = new SpeechSynthesisUtterance(answer.text);
-          utterance.onstart = () => window.dispatchEvent(new CustomEvent("eden:motion-request", { detail: { action: "talk" } }));
-          utterance.onend = () => {
-            window.dispatchEvent(new CustomEvent("eden:motion-request", { detail: { action: "idle" } }));
-            if (active.current) restartListening();
-          };
-          utterance.onerror = () => window.dispatchEvent(new CustomEvent("eden:motion-request", { detail: { action: "idle" } }));
-          window.speechSynthesis.speak(utterance);
+          speakWebReply(answer.text, {
+            onStart: () => window.dispatchEvent(new CustomEvent("eden:motion-request", { detail: { action: "talk" } })),
+            onEnd: () => {
+              window.dispatchEvent(new CustomEvent("eden:motion-request", { detail: { action: "idle" } }));
+              if (active.current) restartListening();
+            },
+            onError: () => window.dispatchEvent(new CustomEvent("eden:motion-request", { detail: { action: "idle" } })),
+          });
           speaking = true;
         }
       }
