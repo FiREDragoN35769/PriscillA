@@ -1,0 +1,115 @@
+name: PriscillA Android APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+# Keep only one in-progress build when fixes are committed in quick succession.
+concurrency:
+  group: priscilla-android-release
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      # GitHub-hosted runners already provide Android command-line tools.
+      # Avoid the old setup action, which invokes the discontinued sdkmanager "tools" package.
+      - name: Configure installed Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER=""
+          for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$ANDROID_HOME/cmdline-tools/20.0/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort -V | tail -n 1)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager not found on runner"
+            exit 1
+          fi
+          echo "Using $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - run: npm install --no-audit --no-fund
+      - name: Verify Android plugin installation
+        run: node --test tests/install-android-assets.test.mjs
+      - name: Verify SIN voice input
+        run: node --test tests/sinVoiceInput.test.mjs
+      - name: Verify animation rig retargeting
+        run: node --test tests/edenAnimationRetarget.test.mjs
+      - name: Verify specialist reference and calculators
+        run: node --test tests/domainKnowledge.test.mjs
+      - run: npm run build
+      - name: Generate Android project if absent
+        run: |
+          if [ ! -f android/settings.gradle ]; then npx cap add android; fi
+          npx cap sync android
+          node scripts/install-android-assets.mjs
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" || { echo "::error::Release keystore secret is missing"; exit 1; }
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore"
+      - name: Build and sign release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' -type f | head -n 1)"
+          test -n "$UNSIGNED" && test -s "$UNSIGNED" || { echo "::error::Unsigned release APK not found"; exit 1; }
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks "$RUNNER_TEMP/release.keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass "env:KEYSTORE_PASSWORD" --key-pass "env:KEY_PASSWORD" --out "$RUNNER_TEMP/priscilla-release.apk" "$RUNNER_TEMP/aligned.apk"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/priscilla-release.apk"
+          if "$BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/priscilla-release.apk" | grep -q 'application-debuggable'; then
+            echo "::error::Release APK still has the debuggable flag"
+            exit 1
+          fi
+      # Actions artifact storage is full for this account. A rolling GitHub Release supplies
+      # both direct APK and ZIP downloads without Actions artifact storage.
+      - name: Publish signed release APK and APK ZIP
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/priscilla-release.apk" priscilla-release.apk
+          sha256sum priscilla-release.apk > priscilla-release.apk.sha256
+          zip -0 priscilla-release.zip priscilla-release.apk
+          unzip -t priscilla-release.zip
+          notes="PriscillA Android signed release APK from commit ${GITHUB_SHA} (run #${GITHUB_RUN_NUMBER}). For Android sideloading; not a Play Store release."
+          if gh release view priscilla-release-latest >/dev/null 2>&1; then
+            gh release upload priscilla-release-latest priscilla-release.apk priscilla-release.apk.sha256 priscilla-release.zip --clobber
+            gh release edit priscilla-release-latest --notes "$notes"
+          else
+            gh release create priscilla-release-latest priscilla-release.apk priscilla-release.apk.sha256 priscilla-release.zip \
+              --target "$GITHUB_SHA" \
+              --title "PriscillA - Latest Android Release APK" \
+              --notes "$notes"
+          fi
+          echo "APK: https://github.com/${GH_REPO}/releases/download/priscilla-release-latest/priscilla-release.apk"
+          echo "ZIP: https://github.com/${GH_REPO}/releases/download/priscilla-release-latest/priscilla-release.zip"
