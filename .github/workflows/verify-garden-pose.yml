@@ -1,0 +1,25 @@
+name: Verify garden pose studio
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "src/lib/gardenPoseLibrary.ts"
+      - "src/lib/gardenPoseEditor.ts"
+      - "src/lib/gardenFurniture.ts"
+      - "src/lib/gardenBodyScan.ts"
+      - "src/components/eden/GardenPoseStudio.tsx"
+      - "src/components/eden/EdenStage.tsx"
+      - "src/lib/edenMotion.ts"
+      - "src/lib/edenRig.ts"
+      - "public/garden/**"
+      - "tests/gardenWorld.test.mjs"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test tests/gardenWorld.test.mjs
+      - run: node --test tests/edenRig.test.mjs
