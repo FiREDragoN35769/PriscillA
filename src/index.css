@@ -1,0 +1,126 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 3%;
+    --foreground: 43 70% 85%;
+    --card: 40 15% 7%;
+    --card-foreground: 43 70% 85%;
+    --popover: 40 15% 7%;
+    --popover-foreground: 43 70% 85%;
+    --primary: 43 78% 56%;
+    --primary-foreground: 0 0% 4%;
+    --secondary: 40 25% 13%;
+    --secondary-foreground: 43 70% 85%;
+    --muted: 40 18% 12%;
+    --muted-foreground: 41 25% 65%;
+    --accent: 42 40% 20%;
+    --accent-foreground: 43 90% 80%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 43 45% 30%;
+    --input: 43 35% 25%;
+    --ring: 43 78% 56%;
+    --radius: 0.5rem;
+  }
+
+  .dark {
+    --background: 0 0% 3%;
+    --foreground: 43 70% 85%;
+    --card: 40 15% 7%;
+    --card-foreground: 43 70% 85%;
+    --popover: 40 15% 7%;
+    --popover-foreground: 43 70% 85%;
+    --primary: 43 78% 56%;
+    --primary-foreground: 0 0% 4%;
+    --secondary: 40 25% 13%;
+    --secondary-foreground: 43 70% 85%;
+    --muted: 40 18% 12%;
+    --muted-foreground: 41 25% 65%;
+    --accent: 42 40% 20%;
+    --accent-foreground: 43 90% 80%;
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 43 45% 30%;
+    --input: 43 35% 25%;
+    --ring: 43 78% 56%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Black, true gold and jade. The art is included in the app instead of
+   pointing at a JPEG that was never checked into the repository. */
+.eden-shell {
+  border: 2px double #d3b466;
+  border-radius: 18px;
+  background: radial-gradient(ellipse at 50% 0%, #12382c 0%, #040b09 40%, #000 85%);
+}
+.eden-garden-header {
+  position: relative;
+  overflow: hidden;
+  height: clamp(112px, 33vw, 168px);
+  min-height: 112px;
+  border: 5px double #d7bd77;
+  border-radius: 24px;
+  box-shadow: inset 0 0 0 2px #18382f, inset 0 0 20px #000, 0 2px 0 #ad934f;
+  background-image: url("/companion-title.webp"), url("/eden-title-background.svg");
+  background-size: cover;
+  background-position: center;
+}
+.eden-garden-header::before, .eden-garden-header::after {
+  content: "❦";
+  position: absolute;
+  top: 7px;
+  color: #f4da8f;
+  font-size: 26px;
+  text-shadow: 0 2px 3px #071710;
+}
+.eden-garden-header::before { left: 9px; }
+.eden-garden-header::after { right: 9px; transform: scaleX(-1); }
+.eden-garden-header h1 {
+  position: relative;
+  z-index: 1;
+  color: #f7e5a9;
+  text-shadow: 1px 2px 0 #1a1b11, 0 2px 5px #000, 0 0 14px #6d9a80;
+}
+/* Keep Android IME viewport movement inside the EdeN app, without leaving a black scroll void. */
+html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
+
+.eden-shell { padding:0; background:#09090b; border:0; border-radius:0; }
+.eden-garden-header { border:3px double #ba9d56; border-radius:0; min-height:0; height:clamp(76px,21vw,116px); box-shadow:none; width:100%; padding:0; cursor:pointer; appearance:none; -webkit-appearance:none; -webkit-tap-highlight-color:transparent; }
+.eden-garden-header::before,.eden-garden-header::after { display:none; }
+.lydia-bar [role=menu] { position:absolute; top:100%; padding:4px; background:#100f11; border-radius:6px; box-shadow:0 10px 30px #000a; }
+.lydia-bar [role=menuitem] { display:block; text-align:left; width:100%; padding:8px 12px; font-size:14px; }
+.eden-shell main [aria-label="Recent chat messages"] { max-height:min(45dvh, calc(var(--eden-visible-height,100dvh) - 290px)); }
+.lydia-bar {
+  position: relative; z-index: 9000; flex: none; display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; padding: 5px;
+  border: 3px double #ba9d56; border-top: 0; background: #09090c;
+}
+.lydia-bar > div { position: static; }
+.lydia-bar > button, .lydia-bar [aria-haspopup] {
+  width: 100%; min-height: 40px; font: 600 clamp(12px,3.35vw,15px) system-ui;
+  background: linear-gradient(#26221e,#100f11); color: #ffe7ac;
+  border: 1px solid #ba9d56; border-radius: 5px;
+}
+.lydia-bar [aria-expanded=true], .lydia-bar button:focus-visible { outline: 2px solid var(--companion-accent, #ffdf91); }
+.lydia-bar > button:hover, .lydia-bar [aria-haspopup]:hover { border-color: var(--companion-accent, #ba9d56); }
+.lydia-bar [role=menu] { inset-inline: 0; margin: 0 auto; width: min(100%,26rem); max-height: 45dvh; overflow-y: auto; border: 3px double #ba9d56; }
+.lydia-bar [role=menuitem] { color: #ffe7ac !important; background: #121116 !important; min-height: 44px; }
+.lydia-bar [role=menuitem]:disabled {opacity: .5 !important;}
+.lydia-bar [role=menuitem]:hover { background: #433421 !important; }
+@media (min-width: 760px) { .lydia-bar {grid-template-columns: repeat(8,minmax(0,1fr));} }
+.model-load-bar { width: 100%; height: 12px; appearance: none; -webkit-appearance: none; border: 0; border-radius: 2px; overflow: hidden; background: #9ca3af; }
+.model-load-bar::-webkit-progress-bar { background: #9ca3af; }
+.model-load-bar::-webkit-progress-value { background: #1b8a1b; }
+@media (max-height: 560px) { .eden-garden-header {display:none;} .lydia-bar > button,.lydia-bar [aria-haspopup] {min-height:30px;} }
