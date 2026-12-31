@@ -4,6 +4,7 @@ import { createRigidWingPivots, disposeRigidWingPivots, type WingPivot, type Win
 import { stepForward, walkingGait } from "./edenLocomotion";
 import { clipDrivesBone } from "./edenAnimationTracks";
 import { blendEdenPosture, getEdenPosture, type EdenPosture, type PosturePose, type PostureJoint } from "./edenPostures";
+import { blendGardenJoints, cloneJoints, relaxedStandJoints, type GardenJointOffsets, type GardenPose } from "./gardenPoseLibrary";
 
 export type EdeNAction = "idle" | "walk" | "fly" | "flap" | "fold" | "wave" | "arms" | "legs" | "dance" | "look" | "turn" | "kneel" | "crouch" | "sit" | "stand" | "talk" | "stop";
 
@@ -37,6 +38,15 @@ export class EdeNMotionController {
   private clipHold = false;
   private posture: EdenPosture = "stand";
   private postureBlend: PosturePose = getEdenPosture("stand");
+  // Saved pose offsets (bone-local Euler angles). They start at rest and blend
+  // toward the relaxed stand, so imported T-pose and A-pose arms come down.
+  private poseBlend: GardenJointOffsets = {};
+  private poseTarget: GardenJointOffsets = relaxedStandJoints();
+  private poseLowerBlend = 0;
+  private poseLowerTarget = 0;
+  private poseResponse = 4.5;
+  private poseHold = false;
+  private seat: { x: number; z: number; yaw: number } | null = null;
   readonly capabilities: ReturnType<typeof edenRigCapabilities> & { skinned: boolean; armRigged: boolean; legRigged: boolean; postureRigged: boolean; waveRigged: boolean; wingMode: "bones" | "mesh" | "none" };
 
   constructor(actor: THREE.Object3D, model: THREE.Object3D, clips: THREE.AnimationClip[]) {
@@ -164,6 +174,9 @@ export class EdeNMotionController {
     this.currentClip?.fadeOut(0.25);
     this.walkTarget = null;
     this.posture = "stand";
+    this.poseHold = false;
+    this.seat = null;
+    this.setPoseTarget(relaxedStandJoints(), 0, 5);
     this.active = "idle";
     this.elapsed = 0;
     this.clipHold = true;
@@ -221,6 +234,7 @@ export class EdeNMotionController {
   /** Changes PriscillA's position, rather than orbiting the camera. */
   move(direction: "forward" | "backward" | "left" | "right" | "up" | "down"): void {
     const step = 0.2;
+    this.seat = null;
     const yaw = this.actor.rotation.y;
     if (direction === "forward") {
       this.actor.position.x += Math.sin(yaw) * step;
@@ -275,9 +289,14 @@ export class EdeNMotionController {
     if (action === "dance" && !(this.capabilities.armRigged && this.capabilities.legRigged)) return false;
     // Speech start and end-of-speech idle must not cancel a running body action
     // or an installed named clip that is still playing.
-    if ((action === "talk" || action === "idle") && ((this.active !== "idle" && this.active !== "talk") || this.clipHold)) return true;
+    if ((action === "talk" || action === "idle") && (this.poseHold || (this.active !== "idle" && this.active !== "talk") || this.clipHold)) return true;
     this.clipHold = false;
+    this.poseHold = false;
+    this.seat = null;
     if (action !== "walk") this.walkTarget = null;
+    // Procedural arm actions expect the rest arms; other actions use relaxed arms.
+    if (["wave", "arms", "dance", "fly", "flap", "fold"].includes(action)) this.setPoseTarget({}, 0, 5);
+    else this.setPoseTarget(relaxedStandJoints(), 0, 4.5);
     if (targetPosture) this.posture = targetPosture;
     if (["walk", "fly", "dance", "legs"].includes(action)) this.posture = "stand";
     // Keep kneeling/sitting after the transition; a subsequent "stand" reverses it.
@@ -287,6 +306,67 @@ export class EdeNMotionController {
       : action === "fly" ? 5 : action === "walk" ? 4 : action === "arms" || action === "legs" ? 3.5 : 2.5;
     this.chooseClip(targetPosture || this.active);
     return true;
+  }
+
+  private setPoseTarget(joints: GardenJointOffsets, lower = 0, response = 4.5): void {
+    this.poseTarget = cloneJoints(joints);
+    this.poseLowerTarget = Math.max(0, Math.min(0.9, Number.isFinite(lower) ? lower : 0));
+    this.poseResponse = response;
+  }
+
+  /** Hold a saved pose. Only joint rotations change; the mesh never deforms. */
+  applyGardenPose(pose: GardenPose): boolean {
+    if (!this.capabilities.skinned) return false;
+    const joints = cloneJoints(pose.joints);
+    if (!Object.keys(joints).length && pose.lower <= 0) return false;
+    const usesLegs = Object.keys(joints).some(role => /^left|^right/.test(role) && /(Leg|Knee|Foot)/.test(role));
+    if (usesLegs && !this.capabilities.legRigged) return false;
+    this.clipHold = false;
+    this.active = "idle";
+    this.remaining = 0;
+    this.walkTarget = null;
+    this.seat = null;
+    this.elapsed = 0;
+    this.currentClip?.stop();
+    this.currentClip = null;
+    this.mixer?.stopAllAction();
+    this.clipControlledBones.clear();
+    this.recordedWingTracks = false;
+    this.posture = "stand";
+    this.postureBlend = getEdenPosture("stand");
+    this.poseHold = true;
+    this.setPoseTarget(joints, pose.lower, 5);
+    return true;
+  }
+
+  /** Apply a limb drag immediately while the owner moves a limb on the stage. */
+  previewGardenPose(joints: GardenJointOffsets, lower = 0): void {
+    this.poseHold = true;
+    this.setPoseTarget(joints, lower, 14);
+  }
+
+  /** Leave a held pose and return to the relaxed stand. */
+  releaseGardenPose(): void {
+    this.poseHold = false;
+    this.setPoseTarget(relaxedStandJoints(), 0, 4.5);
+  }
+
+  /** Move smoothly to a piece of furniture and hold the sit pose there. */
+  sitAt(target: { x: number; z: number; yaw: number }, pose: GardenPose): boolean {
+    const accepted = this.applyGardenPose(pose);
+    if (!accepted) return false;
+    this.seat = { x: target.x, z: target.z, yaw: target.yaw };
+    return true;
+  }
+
+  /** Turn the body toward a point in the scene, such as the owner's body scan. */
+  faceToward(x: number, z: number): void {
+    const dx = x - this.actor.position.x;
+    const dz = z - this.actor.position.z;
+    if (Math.hypot(dx, dz) < 0.001) return;
+    this.proceduralYaw = 0;
+    this.actor.rotation.y = Math.atan2(dx, dz);
+    this.seat = null;
   }
 
   private rotate(role: EdenBoneRole, axis: "x" | "y" | "z", amount: number) {
@@ -334,7 +414,10 @@ export class EdeNMotionController {
     const swing = Math.sin(t * (walking ? 7 : dancing || movingLegs ? 5 : 2));
     const gait = walking ? walkingGait(t * 7) : null;
     this.postureBlend = blendEdenPosture(this.postureBlend, getEdenPosture(this.posture), dt);
-    const lowered = this.postureBlend.lower;
+    this.poseBlend = blendGardenJoints(this.poseBlend, this.poseTarget, dt, this.poseResponse);
+    this.poseLowerBlend += (this.poseLowerTarget - this.poseLowerBlend) * (1 - Math.exp(-dt * this.poseResponse));
+    if (Math.abs(this.poseLowerBlend) < 0.0002) this.poseLowerBlend = 0;
+    const lowered = this.postureBlend.lower + this.poseLowerBlend;
     // Stay grounded in idle and walking. Only an explicit fly action lifts her.
     const vertical = flying ? 0.32 + Math.sin(t * 5) * 0.07 : 0;
     this.actor.position.y += (this.rest.y + this.manualHeight + vertical - lowered - this.actor.position.y) * Math.min(1, dt * 7);
@@ -369,6 +452,14 @@ export class EdeNMotionController {
     // Preserve user-controlled rotation between animation frames.
     this.actor.rotation.y += targetYaw - this.proceduralYaw;
     this.proceduralYaw = targetYaw;
+    if (this.seat) {
+      const k = Math.min(1, dt * 4);
+      this.actor.position.x += (this.seat.x - this.actor.position.x) * k;
+      this.actor.position.z += (this.seat.z - this.actor.position.z) * k;
+      let yawDelta = this.seat.yaw - this.actor.rotation.y;
+      yawDelta = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
+      this.actor.rotation.y += yawDelta * k;
+    }
 
     const wingAngle = folding ? -0.48 : flying || flapping ? Math.sin(t * 7) * 0.32 : 0;
     if (!this.recordedWingTracks) {
@@ -399,6 +490,15 @@ export class EdeNMotionController {
     for (const role of postureJoints) {
       const radians = this.postureBlend.joints[role] ?? 0;
       if (Math.abs(radians) > 0.00001) this.rotate(role, "x", radians);
+    }
+    // Saved pose offsets only rotate joints. They blend out smoothly when an
+    // animation or procedural action takes over.
+    for (const role of Object.keys(this.poseBlend)) {
+      const [x, y, z] = this.poseBlend[role];
+      const boneRole = role as EdenBoneRole;
+      if (Math.abs(x) > 0.00001) this.rotate(boneRole, "x", x);
+      if (Math.abs(y) > 0.00001) this.rotate(boneRole, "y", y);
+      if (Math.abs(z) > 0.00001) this.rotate(boneRole, "z", z);
     }
     // No automatic idle gestures. Preserve the GLB's original pose.
     if (walking || dancing || movingLegs) {

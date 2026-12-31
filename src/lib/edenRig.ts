@@ -4,7 +4,7 @@
  */
 export type EdenBoneRole =
   | "hips" | "spine" | "head" | "neck"
-  | "leftArm" | "rightArm" | "leftForeArm" | "rightForeArm"
+  | "leftArm" | "rightArm" | "leftForeArm" | "rightForeArm" | "leftHand" | "rightHand"
   | "leftLeg" | "rightLeg" | "leftKnee" | "rightKnee"
   | "leftFoot" | "rightFoot" | "leftWing" | "rightWing"
   | "leftWingMid" | "rightWingMid" | "leftWingTip" | "rightWingTip";
@@ -18,6 +18,8 @@ const ALIASES: Record<EdenBoneRole, readonly string[]> = {
   rightArm: ["rightupperarm", "rightarm", "rupperarm", "upperarmr", "armright", "rshldrbend", "rightshoulderbend"],
   leftForeArm: ["leftforearm", "leftlowerarm", "lforearm", "forearml", "lowerarml", "lforearmbend", "leftforearmbend"],
   rightForeArm: ["rightforearm", "rightlowerarm", "rforearm", "forearmr", "lowerarmr", "rforearmbend", "rightforearmbend"],
+  leftHand: ["lefthand", "handl", "lhand", "handleft", "leftwrist", "lwrist", "lhandbend", "lefthandbend"],
+  rightHand: ["righthand", "handr", "rhand", "handright", "rightwrist", "rwrist", "rhandbend", "righthandbend"],
   leftLeg: ["leftupleg", "leftupperleg", "leftthigh", "lupleg", "uplegl", "upperlegl", "thighl", "lthighbend", "leftthighbend"],
   rightLeg: ["rightupleg", "rightupperleg", "rightthigh", "rupleg", "uplegr", "upperlegr", "thighr", "rthighbend", "rightthighbend"],
   leftKnee: ["leftleg", "leftlowerleg", "leftshin", "leftcalf", "lowerlegl", "shinl", "lshin", "leftknee", "lknee", "kneel", "leftkneebend", "lkneebend", "lshinbend", "leftshinbend", "lcalf", "calfl"],

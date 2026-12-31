@@ -1,0 +1,685 @@
+{
+  "format": "garden-furniture-knowledge",
+  "version": 1,
+  "updated": "2026-12-31",
+  "items": [
+    {
+      "kind": "chair",
+      "label": "Chair",
+      "synonyms": [
+        "chair",
+        "seat",
+        "dining chair",
+        "office chair"
+      ],
+      "description": "A chair is a piece of furniture for one person to sit on. It has a seat, a back and usually legs.",
+      "use": "Sit down on it.",
+      "seatHeight": 0.5,
+      "sitPose": "sit-down",
+      "parts": [
+        {
+          "name": "seat",
+          "size": [
+            0.52,
+            0.08,
+            0.52
+          ],
+          "position": [
+            0,
+            0.46,
+            0
+          ],
+          "color": 9133628
+        },
+        {
+          "name": "cushion",
+          "size": [
+            0.46,
+            0.06,
+            0.46
+          ],
+          "position": [
+            0,
+            0.52,
+            0.01
+          ],
+          "color": 13214586
+        },
+        {
+          "name": "back",
+          "size": [
+            0.52,
+            0.55,
+            0.07
+          ],
+          "position": [
+            0,
+            0.77,
+            -0.225
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-front-left",
+          "size": [
+            0.06,
+            0.44,
+            0.06
+          ],
+          "position": [
+            -0.21,
+            0.22,
+            0.21
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-front-right",
+          "size": [
+            0.06,
+            0.44,
+            0.06
+          ],
+          "position": [
+            0.21,
+            0.22,
+            0.21
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-back-left",
+          "size": [
+            0.06,
+            0.44,
+            0.06
+          ],
+          "position": [
+            -0.21,
+            0.22,
+            -0.21
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-back-right",
+          "size": [
+            0.06,
+            0.44,
+            0.06
+          ],
+          "position": [
+            0.21,
+            0.22,
+            -0.21
+          ],
+          "color": 6965033
+        }
+      ],
+      "interactions": [
+        "sit down",
+        "take a seat"
+      ]
+    },
+    {
+      "kind": "couch",
+      "label": "Couch",
+      "synonyms": [
+        "couch",
+        "sofa",
+        "settee",
+        "loveseat"
+      ],
+      "description": "A couch is a long soft seat for two or more people. It has cushions, arms and a back.",
+      "use": "Sit down and relax.",
+      "seatHeight": 0.46,
+      "sitPose": "sit-couch",
+      "parts": [
+        {
+          "name": "base",
+          "size": [
+            1.7,
+            0.34,
+            0.8
+          ],
+          "position": [
+            0,
+            0.25,
+            0
+          ],
+          "color": 7176075
+        },
+        {
+          "name": "back",
+          "size": [
+            1.7,
+            0.55,
+            0.2
+          ],
+          "position": [
+            0,
+            0.67,
+            -0.3
+          ],
+          "color": 6254716
+        },
+        {
+          "name": "arm-left",
+          "size": [
+            0.2,
+            0.55,
+            0.8
+          ],
+          "position": [
+            -0.75,
+            0.44,
+            0
+          ],
+          "color": 6254716
+        },
+        {
+          "name": "arm-right",
+          "size": [
+            0.2,
+            0.55,
+            0.8
+          ],
+          "position": [
+            0.75,
+            0.44,
+            0
+          ],
+          "color": 6254716
+        },
+        {
+          "name": "cushion-left",
+          "size": [
+            0.62,
+            0.12,
+            0.6
+          ],
+          "position": [
+            -0.34,
+            0.46,
+            0.05
+          ],
+          "color": 9413552
+        },
+        {
+          "name": "cushion-right",
+          "size": [
+            0.62,
+            0.12,
+            0.6
+          ],
+          "position": [
+            0.34,
+            0.46,
+            0.05
+          ],
+          "color": 9413552
+        },
+        {
+          "name": "foot-front-left",
+          "size": [
+            0.08,
+            0.08,
+            0.08
+          ],
+          "position": [
+            -0.72,
+            0.04,
+            0.32
+          ],
+          "color": 4140320
+        },
+        {
+          "name": "foot-front-right",
+          "size": [
+            0.08,
+            0.08,
+            0.08
+          ],
+          "position": [
+            0.72,
+            0.04,
+            0.32
+          ],
+          "color": 4140320
+        },
+        {
+          "name": "foot-back-left",
+          "size": [
+            0.08,
+            0.08,
+            0.08
+          ],
+          "position": [
+            -0.72,
+            0.04,
+            -0.32
+          ],
+          "color": 4140320
+        },
+        {
+          "name": "foot-back-right",
+          "size": [
+            0.08,
+            0.08,
+            0.08
+          ],
+          "position": [
+            0.72,
+            0.04,
+            -0.32
+          ],
+          "color": 4140320
+        }
+      ],
+      "interactions": [
+        "sit on the couch",
+        "relax"
+      ]
+    },
+    {
+      "kind": "bed",
+      "label": "Bed",
+      "synonyms": [
+        "bed",
+        "mattress",
+        "bunk bed",
+        "cot"
+      ],
+      "description": "A bed is a piece of furniture for sleeping and resting. It has a mattress on a frame, a pillow at the head and usually a blanket.",
+      "use": "Sleep, rest, lie down, or sit on the edge.",
+      "seatHeight": 0.44,
+      "sitPose": "sit-bed",
+      "parts": [
+        {
+          "name": "frame",
+          "size": [
+            1.15,
+            0.26,
+            1.95
+          ],
+          "position": [
+            0,
+            0.2,
+            0
+          ],
+          "color": 7753775
+        },
+        {
+          "name": "mattress",
+          "size": [
+            1.08,
+            0.22,
+            1.86
+          ],
+          "position": [
+            0,
+            0.44,
+            0.02
+          ],
+          "color": 15262424
+        },
+        {
+          "name": "blanket",
+          "size": [
+            1.09,
+            0.08,
+            1.1
+          ],
+          "position": [
+            0,
+            0.56,
+            0.36
+          ],
+          "color": 6258595
+        },
+        {
+          "name": "pillow",
+          "size": [
+            0.55,
+            0.12,
+            0.34
+          ],
+          "position": [
+            0,
+            0.62,
+            -0.68
+          ],
+          "color": 16250094
+        },
+        {
+          "name": "headboard",
+          "size": [
+            1.15,
+            0.85,
+            0.09
+          ],
+          "position": [
+            0,
+            0.62,
+            -1
+          ],
+          "color": 6965033
+        }
+      ],
+      "interactions": [
+        "sit on the bed",
+        "rest",
+        "sleep"
+      ]
+    },
+    {
+      "kind": "table",
+      "label": "Table",
+      "synonyms": [
+        "table",
+        "dining table",
+        "coffee table",
+        "kitchen table"
+      ],
+      "description": "A table is a flat surface with legs. People put things on it or sit at it.",
+      "use": "Put items on it or sit at it.",
+      "seatHeight": 0.78,
+      "parts": [
+        {
+          "name": "top",
+          "size": [
+            1.1,
+            0.07,
+            0.7
+          ],
+          "position": [
+            0,
+            0.75,
+            0
+          ],
+          "color": 9133628
+        },
+        {
+          "name": "leg-front-left",
+          "size": [
+            0.06,
+            0.72,
+            0.06
+          ],
+          "position": [
+            -0.48,
+            0.36,
+            0.28
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-front-right",
+          "size": [
+            0.06,
+            0.72,
+            0.06
+          ],
+          "position": [
+            0.48,
+            0.36,
+            0.28
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-back-left",
+          "size": [
+            0.06,
+            0.72,
+            0.06
+          ],
+          "position": [
+            -0.48,
+            0.36,
+            -0.28
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-back-right",
+          "size": [
+            0.06,
+            0.72,
+            0.06
+          ],
+          "position": [
+            0.48,
+            0.36,
+            -0.28
+          ],
+          "color": 6965033
+        }
+      ],
+      "interactions": [
+        "put something on the table",
+        "sit at the table"
+      ]
+    },
+    {
+      "kind": "desk",
+      "label": "Desk",
+      "synonyms": [
+        "desk",
+        "writing desk",
+        "computer desk",
+        "work desk"
+      ],
+      "description": "A desk is a table for work or study. It often has drawers and a flat top for a computer or papers.",
+      "use": "Work, write, study, or put a computer on it.",
+      "seatHeight": 0.78,
+      "parts": [
+        {
+          "name": "top",
+          "size": [
+            1.25,
+            0.06,
+            0.62
+          ],
+          "position": [
+            0,
+            0.75,
+            0
+          ],
+          "color": 8214070
+        },
+        {
+          "name": "drawer-unit",
+          "size": [
+            0.42,
+            0.62,
+            0.56
+          ],
+          "position": [
+            0.36,
+            0.38,
+            0
+          ],
+          "color": 6833449
+        },
+        {
+          "name": "drawer-handle-top",
+          "size": [
+            0.2,
+            0.03,
+            0.03
+          ],
+          "position": [
+            0.36,
+            0.5,
+            0.29
+          ],
+          "color": 14267244
+        },
+        {
+          "name": "drawer-handle-low",
+          "size": [
+            0.2,
+            0.03,
+            0.03
+          ],
+          "position": [
+            0.36,
+            0.28,
+            0.29
+          ],
+          "color": 14267244
+        },
+        {
+          "name": "leg-front-left",
+          "size": [
+            0.06,
+            0.72,
+            0.06
+          ],
+          "position": [
+            -0.55,
+            0.36,
+            0.25
+          ],
+          "color": 6044964
+        },
+        {
+          "name": "leg-back-left",
+          "size": [
+            0.06,
+            0.72,
+            0.06
+          ],
+          "position": [
+            -0.55,
+            0.36,
+            -0.25
+          ],
+          "color": 6044964
+        }
+      ],
+      "interactions": [
+        "sit at the desk",
+        "work",
+        "write"
+      ]
+    },
+    {
+      "kind": "nightstand",
+      "label": "Nightstand",
+      "synonyms": [
+        "nightstand",
+        "bedside table",
+        "side table",
+        "night table"
+      ],
+      "description": "A nightstand is a small table beside a bed.",
+      "use": "Hold a lamp, a phone or a glass beside the bed.",
+      "seatHeight": 0.62,
+      "parts": [
+        {
+          "name": "body",
+          "size": [
+            0.45,
+            0.5,
+            0.4
+          ],
+          "position": [
+            0,
+            0.37,
+            0
+          ],
+          "color": 7753775
+        },
+        {
+          "name": "top",
+          "size": [
+            0.48,
+            0.04,
+            0.43
+          ],
+          "position": [
+            0,
+            0.64,
+            0
+          ],
+          "color": 9133628
+        },
+        {
+          "name": "handle",
+          "size": [
+            0.18,
+            0.03,
+            0.03
+          ],
+          "position": [
+            0,
+            0.46,
+            0.21
+          ],
+          "color": 14267244
+        },
+        {
+          "name": "leg-front-left",
+          "size": [
+            0.06,
+            0.12,
+            0.06
+          ],
+          "position": [
+            -0.18,
+            0.06,
+            0.15
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-front-right",
+          "size": [
+            0.06,
+            0.12,
+            0.06
+          ],
+          "position": [
+            0.18,
+            0.06,
+            0.15
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-back-left",
+          "size": [
+            0.06,
+            0.12,
+            0.06
+          ],
+          "position": [
+            -0.18,
+            0.06,
+            -0.15
+          ],
+          "color": 6965033
+        },
+        {
+          "name": "leg-back-right",
+          "size": [
+            0.06,
+            0.12,
+            0.06
+          ],
+          "position": [
+            0.18,
+            0.06,
+            -0.15
+          ],
+          "color": 6965033
+        }
+      ],
+      "interactions": [
+        "place beside the bed"
+      ]
+    }
+  ]
+}

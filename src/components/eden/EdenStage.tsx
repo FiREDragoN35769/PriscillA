@@ -1,8 +1,25 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import JSZip from "jszip";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { identifyEdenBone } from "@/lib/edenRig";
+import { GardenPoseStudio } from "@/components/eden/GardenPoseStudio";
+import { applyLimbDrag, resetLimb } from "@/lib/gardenPoseEditor";
+import {
+  cloneJoints, deletePoseFromLibrary, findPose, importPoseLibrary, listPoses, relaxedStandJoints,
+  renamePoseInLibrary, savePoseToLibrary, type GardenJointOffsets, type GardenPose,
+} from "@/lib/gardenPoseLibrary";
+import {
+  createFurnitureParts, furniturePlacement, identifyFurnitureName, sitFurnitureChoice,
+  sitPoseIdForFurniture, sitTarget, type FurnitureKind,
+} from "@/lib/gardenFurniture";
+import {
+  BODY_SCAN_HEIGHT, BODY_SCAN_MAX_BYTES, BODY_SCAN_SLOT, clearBodyScanState, defaultBodyScanState,
+  fitScanToScene, isSupportedScanFile, loadBodyScanState, moveBodyScanState, rotateBodyScanState,
+  saveBodyScanState, scanFormat, scanGreetingMessage, type BodyScanState,
+} from "@/lib/gardenBodyScan";
 import { readStageGlb } from "@/lib/stageImport";
 import { centerEdenEnvironment, frameEdenEnvironment, frameEdenCompanion } from "@/lib/edenEnvironmentFrame";
 import { chooseAssetFolder, hasFolderAccess, linkedFolders, chooseModelFromFolder, listModelsInFolder, useModelFromFolder, getEdenStorageAccess, requestEdenStorageAccess, browseEdenDeviceFiles, useEdenDeviceFile } from "@/lib/assetFolders";
@@ -60,6 +77,7 @@ async function removeStored(key: string): Promise<void> {
   });
 }
 const STAGE_BACKGROUND = 0xb9d9ea;
+type SceneFurnitureEntry = { kind: FurnitureKind; x: number; z: number; yaw: number; existing: boolean; group?: THREE.Group };
 const baseMaterialColors = new WeakMap<THREE.Material, THREE.Color>();
 /** Scale material colors so Character brightness also changes unlit GLB materials. */
 function applyStageBrightness(root: THREE.Object3D | undefined, brightness: number): void {
@@ -212,6 +230,19 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     body: localStorage.getItem("eden-active-body") || "",
     background: localStorage.getItem("eden-active-background") || "",
   }));
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [activeLimb, setActiveLimb] = useState<string | null>(null);
+  const activeLimbRef = useRef<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{ joints: GardenJointOffsets; lower: number }>(() => ({ joints: relaxedStandJoints(), lower: 0 }));
+  const editDraftRef = useRef(editDraft);
+  const [poses, setPoses] = useState<GardenPose[]>(() => listPoses());
+  const posesRef = useRef(poses);
+  const [scanState, setScanState] = useState<BodyScanState | null>(() => loadBodyScanState());
+  const scanStateRef = useRef(scanState);
+  const sceneFurniture = useRef<SceneFurnitureEntry[]>([]);
+  const scanGroup = useRef<THREE.Group | null>(null);
+  const highlightRef = useRef<{ group: THREE.Group; marker: THREE.Mesh; line: THREE.Line } | null>(null);
+  const dragPointer = useRef<{ id: number; x: number; y: number } | null>(null);
   useEffect(() => {
     if (!assetPanel || !nativeFolders) return;
     if (!folderNames[assetPanel]) { setAvailable([]); setListError(""); return; }
@@ -494,6 +525,56 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     controls.target.set(0, 0.65, 0);
     controls.update();
     controlsRef.current = controls;
+    // Cyan highlight marker and segment for the selected limb. It sits over the
+    // scene and does not touch the skinned mesh or its materials.
+    const highlightGroup = new THREE.Group();
+    highlightGroup.visible = false;
+    const highlightMarker = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0x22d3ee, depthTest: false, transparent: true, opacity: 0.9 }),
+    );
+    highlightMarker.renderOrder = 999;
+    const highlightLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+      new THREE.LineBasicMaterial({ color: 0x22d3ee, depthTest: false, transparent: true, opacity: 0.85 }),
+    );
+    highlightLine.renderOrder = 999;
+    highlightLine.frustumCulled = false;
+    highlightGroup.add(highlightMarker, highlightLine);
+    scene.add(highlightGroup);
+    highlightRef.current = { group: highlightGroup, marker: highlightMarker, line: highlightLine };
+    const updateHighlight = () => {
+      const highlight = highlightRef.current;
+      const limb = activeLimbRef.current;
+      const body = models.current.body;
+      if (!highlight) return;
+      if (!limb || !body) { highlight.group.visible = false; return; }
+      const bones = new Map<string, THREE.Bone>();
+      body.traverse(child => {
+        if (!(child as THREE.Bone).isBone) return;
+        const role = identifyEdenBone(child.name);
+        if (role && !bones.has(role)) bones.set(role, child as THREE.Bone);
+      });
+      const bone = bones.get(limb);
+      if (!bone) { highlight.group.visible = false; return; }
+      body.updateMatrixWorld(true);
+      const start = new THREE.Vector3();
+      bone.getWorldPosition(start);
+      highlight.marker.position.copy(start);
+      const childBone = bone.children.find((child): child is THREE.Bone => (child as THREE.Bone).isBone);
+      if (childBone) {
+        const end = new THREE.Vector3();
+        childBone.getWorldPosition(end);
+        const positions = highlight.line.geometry.getAttribute("position") as THREE.BufferAttribute;
+        positions.setXYZ(0, start.x, start.y, start.z);
+        positions.setXYZ(1, end.x, end.y, end.z);
+        positions.needsUpdate = true;
+        highlight.line.visible = true;
+      } else {
+        highlight.line.visible = false;
+      }
+      highlight.group.visible = true;
+    };
     let normalWidth = 0;
     let normalHeight = 0;
     const resize = () => {
@@ -623,6 +704,7 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       const delta = Math.min(clock.getDelta(), 0.1);
       Object.values(mixers.current).forEach(mixer => mixer?.update(delta));
       motion.current?.update(delta);
+      updateHighlight();
       updateScout(delta);
       controls.update();
       renderer.render(scene, camera);
@@ -635,6 +717,11 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       window.removeEventListener("eden:flyby-start", startScout);
       window.removeEventListener("eden:flyby-stop", onStopScout);
       stopScout();
+      if (highlightRef.current) { disposeStageObject(highlightRef.current.group); highlightRef.current = null; }
+      sceneFurniture.current.forEach(entry => { if (entry.group) disposeStageObject(entry.group); });
+      sceneFurniture.current = [];
+      if (scanGroup.current) disposeStageObject(scanGroup.current);
+      scanGroup.current = null;
       controls.dispose();
       controlsRef.current = null;
       renderer.domElement.removeEventListener("webglcontextlost", contextLost);
@@ -690,6 +777,20 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       models.current[kind] = object;
       applyStageBrightness(object, brightnessRef.current);
       sceneRef.current.add(object);
+      if (kind === "background") {
+        object.updateMatrixWorld(true);
+        const found: SceneFurnitureEntry[] = [];
+        object.traverse(child => {
+          const foundKind = identifyFurnitureName(child.name);
+          if (!foundKind) return;
+          const box = new THREE.Box3().setFromObject(child);
+          if (box.isEmpty()) return;
+          const center = box.getCenter(new THREE.Vector3());
+          if (found.some(entry => entry.kind === foundKind && Math.hypot(entry.x - center.x, entry.z - center.z) < 0.35)) return;
+          found.push({ kind: foundKind, x: center.x, z: center.z, yaw: 0, existing: true });
+        });
+        sceneFurniture.current = [...sceneFurniture.current.filter(entry => !entry.existing), ...found];
+      }
       if (kind === "background" && cameraRef.current) {
         if (models.current.body) frameEdenCompanion(cameraRef.current, models.current.body);
         else frameEdenEnvironment(cameraRef.current, object);
@@ -870,6 +971,286 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       } else setStatus("Could not use " + selection.name + ": " + problem);
     } finally { setChoosing(false); }
   };
+  const updatePoses = (next: GardenPose[]) => { posesRef.current = next; setPoses(next); };
+  const updateDraft = (next: { joints: GardenJointOffsets; lower: number }) => {
+    editDraftRef.current = next;
+    setEditDraft(next);
+  };
+  const selectLimb = (limb: string | null) => {
+    activeLimbRef.current = limb;
+    setActiveLimb(limb);
+    if (controlsRef.current) controlsRef.current.enabled = !limb;
+    if (limb && motion.current) motion.current.previewGardenPose(editDraftRef.current.joints, editDraftRef.current.lower);
+  };
+  const resetSelectedLimb = () => {
+    const limb = activeLimbRef.current;
+    if (!limb) return;
+    const next = { joints: resetLimb(editDraftRef.current.joints, limb), lower: editDraftRef.current.lower };
+    updateDraft(next);
+    motion.current?.previewGardenPose(next.joints, next.lower);
+    setStatus("Limb reset to the rest pose.");
+  };
+  const resetEditing = () => {
+    const next = { joints: relaxedStandJoints(), lower: 0 };
+    updateDraft(next);
+    motion.current?.previewGardenPose(next.joints, next.lower);
+    setStatus("Relaxed stand applied. T-pose and A-pose arms are down.");
+  };
+  const saveCurrentPose = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const draft = editDraftRef.current;
+    const next = savePoseToLibrary({
+      name: trimmed, description: "Saved in Garden pose studio",
+      lower: draft.lower, joints: cloneJoints(draft.joints),
+    });
+    updatePoses(next);
+    setStatus(`Saved pose "${trimmed}" on this phone. All AI apps can use the same pose file.`);
+  };
+  const applyPoseById = (poseId: string): boolean => {
+    const pose = findPose(poseId, posesRef.current);
+    if (!pose) { setStatus("That pose is not in the shared pose library."); return false; }
+    const accepted = motion.current?.applyGardenPose(pose) ?? false;
+    if (accepted) {
+      updateDraft({ joints: cloneJoints(pose.joints), lower: pose.lower });
+      setStatus("Holding pose: " + pose.name);
+    } else {
+      setStatus("Load my 3D body with a working skeleton before applying a pose.");
+    }
+    return accepted;
+  };
+  const deletePose = (poseId: string) => {
+    updatePoses(deletePoseFromLibrary(poseId));
+    setStatus("Pose deleted from this phone.");
+  };
+  const renamePose = (poseId: string, name: string) => {
+    if (!name.trim()) return;
+    updatePoses(renamePoseInLibrary(poseId, name));
+    setStatus("Pose renamed to " + name.trim() + ".");
+  };
+  const importPoses = (json: string) => {
+    const result = importPoseLibrary(json);
+    updatePoses(result.poses);
+    setStatus(result.error ?? `Imported ${result.imported} pose(s) into the shared library.`);
+  };
+  const buildFurnitureGroup = (kind: FurnitureKind): THREE.Group => {
+    const group = new THREE.Group();
+    group.name = "garden-furniture-" + kind;
+    for (const part of createFurnitureParts(kind)) {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(part.size[0], part.size[1], part.size[2]),
+        new THREE.MeshStandardMaterial({ color: part.color, roughness: 0.75, metalness: 0.05 }),
+      );
+      mesh.position.set(part.position[0], part.position[1], part.position[2]);
+      mesh.name = kind + "-" + part.name;
+      group.add(mesh);
+    }
+    return group;
+  };
+  const placeFurniture = (kind: FurnitureKind, quiet = false): { x: number; z: number; yaw: number } | null => {
+    const scene = sceneRef.current;
+    if (!scene) return null;
+    const slot = sceneFurniture.current.filter(entry => !entry.existing).length;
+    const placement = furniturePlacement(kind, slot);
+    const group = buildFurnitureGroup(kind);
+    group.position.set(placement.position[0], placement.position[1], placement.position[2]);
+    group.rotation.y = placement.rotationY;
+    applyStageBrightness(group, brightnessRef.current);
+    scene.add(group);
+    sceneFurniture.current.push({
+      kind, x: placement.position[0], z: placement.position[2], yaw: placement.rotationY, existing: false, group,
+    });
+    if (!quiet) setStatus(`Placed a ${kind} in the scene.`);
+    return { x: placement.position[0], z: placement.position[2], yaw: placement.rotationY };
+  };
+  const clearFurniture = () => {
+    const scene = sceneRef.current;
+    for (const entry of sceneFurniture.current) {
+      if (entry.group) {
+        scene?.remove(entry.group);
+        disposeStageObject(entry.group);
+      }
+    }
+    sceneFurniture.current = [];
+    setStatus("Removed placed furniture from the scene.");
+  };
+  const sitOnFurniture = (requested: FurnitureKind | undefined, customPoseId?: string): { accepted: boolean; message: string } => {
+    const player = motion.current;
+    if (!models.current.body || !player) return { accepted: false, message: "My 3D body isn't loaded yet." };
+    const available = sceneFurniture.current.map(entry => entry.kind);
+    const kind = sitFurnitureChoice(requested ?? null, available);
+    const pose = customPoseId ? findPose(customPoseId, posesRef.current) : findPose(sitPoseIdForFurniture(kind), posesRef.current);
+    if (!pose) return { accepted: false, message: "That sitting pose is not in the shared pose library." };
+    let entry = sceneFurniture.current.find(item => item.kind === kind);
+    if (!entry) {
+      if (!placeFurniture(kind, true)) return { accepted: false, message: "The 3D scene is not ready yet." };
+      entry = sceneFurniture.current[sceneFurniture.current.length - 1];
+    }
+    const target = sitTarget(kind, entry.x, entry.z, entry.yaw);
+    const accepted = player.sitAt(target, pose);
+    if (!accepted) return { accepted: false, message: `I need a working leg and hip skeleton to sit on the ${kind}.` };
+    updateDraft({ joints: cloneJoints(pose.joints), lower: pose.lower });
+    setStatus(`Sitting on the ${kind}.`);
+    return { accepted: true, message: `Sitting down on the ${kind}.` };
+  };
+  const loadScan = async (blob: Blob, name: string, persist = true, initialState?: BodyScanState | null) => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const format = scanFormat(name);
+    if (!format) { setStatus("Choose a body scan file in GLB or OBJ format."); return; }
+    if (blob.size > BODY_SCAN_MAX_BYTES) { setStatus("That body scan is larger than 80 MB."); return; }
+    setStatus("Adding your body scan to the scene...");
+    try {
+      let source: THREE.Object3D;
+      if (format === "glb") {
+        const gltf = await new GLTFLoader().parseAsync(await blob.arrayBuffer(), "");
+        source = gltf.scene;
+      } else {
+        source = new OBJLoader().parse(await blob.text());
+      }
+      if (scanGroup.current) { scene.remove(scanGroup.current); disposeStageObject(scanGroup.current); scanGroup.current = null; }
+      source.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(source);
+      if (bounds.isEmpty()) throw new Error("The model has no visible geometry.");
+      const fit = fitScanToScene(
+        { min: [bounds.min.x, bounds.min.y, bounds.min.z], max: [bounds.max.x, bounds.max.y, bounds.max.z] },
+        [0, 0], BODY_SCAN_HEIGHT, [0, 0],
+      );
+      const wrapper = new THREE.Group();
+      wrapper.name = "garden-body-scan";
+      source.scale.multiplyScalar(fit.scale);
+      source.position.set(fit.position[0], fit.position[1], fit.position[2]);
+      wrapper.add(source);
+      const state = initialState ?? defaultBodyScanState(name);
+      state.name = name;
+      wrapper.position.set(BODY_SCAN_SLOT[0] + state.offset[0], 0, BODY_SCAN_SLOT[1] + state.offset[1]);
+      wrapper.rotation.y = state.yaw;
+      wrapper.visible = state.visible;
+      applyStageBrightness(wrapper, brightnessRef.current);
+      scene.add(wrapper);
+      scanGroup.current = wrapper;
+      scanStateRef.current = state;
+      setScanState(state);
+      saveBodyScanState(state);
+      if (persist) await store("body-scan", blob);
+      setStatus(`Your body scan "${state.name}" is in the scene beside you.`);
+    } catch (error) {
+      setStatus("Could not add body scan: " + (error instanceof Error ? error.message : String(error)));
+    }
+  };
+  const importScanFile = (file: File) => {
+    if (!isSupportedScanFile(file.name)) { setStatus("Choose a body scan file in GLB or OBJ format."); return; }
+    void loadScan(file, file.name, true);
+  };
+  const removeScan = () => {
+    const scene = sceneRef.current;
+    if (scanGroup.current) {
+      scene?.remove(scanGroup.current);
+      disposeStageObject(scanGroup.current);
+    }
+    scanGroup.current = null;
+    scanStateRef.current = null;
+    setScanState(null);
+    clearBodyScanState();
+    void removeStored("body-scan").catch(() => undefined);
+    setStatus("Your body scan was removed from the scene.");
+  };
+  const moveScan = (dx: number, dz: number) => {
+    const current = scanStateRef.current;
+    if (!current || !scanGroup.current) return;
+    const next = moveBodyScanState(current, dx, dz);
+    scanStateRef.current = next;
+    setScanState(next);
+    saveBodyScanState(next);
+    scanGroup.current.position.set(BODY_SCAN_SLOT[0] + next.offset[0], 0, BODY_SCAN_SLOT[1] + next.offset[1]);
+  };
+  const rotateScan = (deltaYaw: number) => {
+    const current = scanStateRef.current;
+    if (!current || !scanGroup.current) return;
+    const next = rotateBodyScanState(current, deltaYaw);
+    scanStateRef.current = next;
+    setScanState(next);
+    saveBodyScanState(next);
+    scanGroup.current.rotation.y = next.yaw;
+  };
+  const greetScan = () => {
+    const target = scanGroup.current;
+    const player = motion.current;
+    const body = models.current.body;
+    if (!target || !player || !body) { setStatus("Add your body scan and load my 3D body first."); return; }
+    player.faceToward(target.position.x, target.position.z);
+    const played = player.play("wave");
+    setStatus(played ? scanGreetingMessage() : "Body scan is in place, but my arm rig cannot wave yet.");
+  };
+  const closeStudio = () => {
+    setStudioOpen(false);
+    activeLimbRef.current = null;
+    setActiveLimb(null);
+    dragPointer.current = null;
+    if (controlsRef.current) controlsRef.current.enabled = true;
+  };
+  const onLimbPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!activeLimb) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragPointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  };
+  const onLimbPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragPointer.current;
+    if (!drag || drag.id !== event.pointerId || !activeLimb) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    const joints = applyLimbDrag(editDraftRef.current.joints, activeLimb, dx, dy);
+    const next = { joints, lower: editDraftRef.current.lower };
+    updateDraft(next);
+    motion.current?.previewGardenPose(next.joints, next.lower);
+  };
+  const onLimbPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragPointer.current?.id === event.pointerId) dragPointer.current = null;
+  };
+  useEffect(() => {
+    if (controlsRef.current) controlsRef.current.enabled = !activeLimb;
+  }, [activeLimb]);
+  useEffect(() => {
+    const request = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        kind?: "pose" | "sit"; poseId?: string; poseName?: string; furniture?: FurnitureKind;
+        accepted?: boolean; reason?: string; message?: string;
+      }>).detail;
+      if (!detail) return;
+      if (!models.current.body || !motion.current) {
+        detail.accepted = false;
+        detail.reason = "My 3D body isn't loaded yet.";
+        return;
+      }
+      if (detail.kind === "sit") {
+        const result = sitOnFurniture(detail.furniture, detail.poseId);
+        detail.accepted = result.accepted;
+        if (result.accepted) detail.message = result.message;
+        else detail.reason = result.message;
+        return;
+      }
+      const pose = findPose(detail.poseId || detail.poseName || "", posesRef.current);
+      if (!pose) {
+        detail.accepted = false;
+        detail.reason = "That pose is not in the shared pose library.";
+        return;
+      }
+      const accepted = motion.current.applyGardenPose(pose);
+      if (accepted) {
+        updateDraft({ joints: cloneJoints(pose.joints), lower: pose.lower });
+        detail.message = `Holding the ${pose.name} pose.`;
+      } else {
+        detail.reason = "That pose needs arm and leg joints on my current body.";
+      }
+      detail.accepted = accepted;
+    };
+    window.addEventListener("eden:pose-request", request);
+    return () => window.removeEventListener("eden:pose-request", request);
+  }, [poses]);
+
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -893,11 +1274,36 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
         const blob = await retrieve(kind).catch(() => undefined);
         if (blob && !cancelled) await load(kind, blob, false);
       }
+      const savedScan = loadBodyScanState();
+      if (savedScan && !cancelled) {
+        const blob = await retrieve("body-scan").catch(() => undefined);
+        if (blob && !cancelled) await loadScan(blob, savedScan.name, false, savedScan);
+        else if (!blob) {
+          clearBodyScanState();
+          scanStateRef.current = null;
+          setScanState(null);
+        }
+      }
     })();
     return () => { cancelled = true; };
   }, [ready]);
   return <section className="relative h-full min-h-0 overflow-hidden bg-black">
     <div ref={host} className="absolute inset-0 touch-none" />
+    {!videoMode && !studioOpen && !assetPanel && <button type="button" onClick={() => setStudioOpen(true)}
+      className="absolute left-2 top-2 z-20 rounded border border-amber-500 bg-black/80 px-3 py-1.5 text-xs font-semibold text-amber-100"
+      aria-label="Open Garden pose studio">Pose &amp; scene</button>}
+    {studioOpen && activeLimb && <div aria-label="Drag on the stage to move the selected limb"
+      className="absolute inset-0 z-20 cursor-grab touch-none active:cursor-grabbing"
+      onPointerDown={onLimbPointerDown} onPointerMove={onLimbPointerMove} onPointerUp={onLimbPointerUp} onPointerCancel={onLimbPointerUp} />}
+    {studioOpen && <GardenPoseStudio
+      activeLimb={activeLimb} editDraft={editDraft} poses={poses} scan={scanState}
+      onSelectLimb={selectLimb} onResetLimb={resetSelectedLimb} onResetEditing={resetEditing}
+      onSavePose={saveCurrentPose} onApplyPose={applyPoseById} onDeletePose={deletePose}
+      onRenamePose={renamePose} onImportPoses={importPoses}
+      onSit={(kind) => { sitOnFurniture(kind); }} onPlaceFurniture={(kind) => { placeFurniture(kind); }}
+      onClearFurniture={clearFurniture}
+      onImportScan={importScanFile} onRemoveScan={removeScan} onMoveScan={moveScan}
+      onRotateScan={rotateScan} onGreetScan={greetScan} onClose={closeStudio} />}
     {assetPanel && <div className="absolute left-2 right-2 top-2 z-20 max-h-[58%] overflow-y-auto rounded border border-amber-700 bg-black/95 p-3 text-sm shadow-xl" aria-label={assetPanel === "body" ? "PriscillA body selection" : "Background selection"}>
       <div className="mb-2 flex items-center justify-between gap-2 border-b border-amber-800 pb-2">
         <h2 className="font-semibold text-amber-200">{assetPanel === "body" ? "Choose PriscillA's body" : "Choose PriscillA's background"}</h2>

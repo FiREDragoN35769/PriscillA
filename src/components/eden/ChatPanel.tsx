@@ -14,6 +14,8 @@ import { edenMemoryPrompt, rememberEdenFact } from "@/lib/edenMemory";
 import { relevantDomainKnowledge } from "@/lib/domainKnowledge";
 import { EdenVoice, applyVoiceChoice, hasNativeEdenVoice, isEdenAndroid } from "@/lib/edenVoice";
 import { CHAT_INPUT_EVENT, appendTranscript, consumePendingSharedText, getVoiceInputStatus, readVoiceInputPreference, resolveVoiceInputMode } from "@/lib/sinVoiceInput";
+import { poseLibraryPrompt, poseRequestFromChat, type GardenPoseRequest } from "@/lib/gardenPoseLibrary";
+import { furnitureKnowledgePrompt } from "@/lib/gardenFurniture";
 import { attachmentKind, describeEdenAttachment, type NativeVision } from "@/lib/edenAttachment";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -158,6 +160,17 @@ export function ChatPanel() {
         speakReply(reply);
         return;
       }
+      const requestedPose = attachment ? null : poseRequestFromChat(trimmed);
+      if (requestedPose) {
+        const detail: GardenPoseRequest & { accepted?: boolean; reason?: string; message?: string } = { ...requestedPose };
+        window.dispatchEvent(new CustomEvent("eden:pose-request", { detail }));
+        const reply = detail.accepted
+          ? (detail.message || "Okay.")
+          : (detail.reason || "My 3D body isn't ready for that pose yet.");
+        setMessages(prev => [...prev, { role: "assistant", content: reply }]);
+        speakReply(reply);
+        return;
+      }
       const directAction = attachment ? null : commandFromChat(trimmed);
       if (directAction) {
         const detail: { action: EdeNAction; accepted?: boolean; reason?: string; message?: string; approachViewer?: boolean } = {
@@ -192,7 +205,7 @@ export function ChatPanel() {
             ? ((trimmed || "Please explain this attachment.") + "\n" + context).slice(0, 17000)
             : message.content.slice(0, 800),
         }));
-        const payload = JSON.stringify([{ role: "system", content: systemPrompt + relevantDomainKnowledge(trimmed) + "\nWhen provided with user-attached text or a vision observation, discuss only what was actually extracted, and mention partial video-frame or page limits." }, ...recent]);
+        const payload = JSON.stringify([{ role: "system", content: systemPrompt + relevantDomainKnowledge(trimmed) + " " + furnitureKnowledgePrompt() + " " + poseLibraryPrompt() + "\nWhen provided with user-attached text or a vision observation, discuss only what was actually extracted, and mention partial video-frame or page limits." }, ...recent]);
         const result = await generateEdenChat(payload, () => {
           if (!bridge?.generateChat) throw new Error("Native AI bridge unavailable.");
           return bridge.generateChat(payload);
