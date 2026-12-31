@@ -1,0 +1,32 @@
+name: Share APK ZIP link
+on:
+  workflow_run:
+    workflows: ["PriscillA Android APK"]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  share:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Share APK ZIP as a public link
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/share && cd /tmp/share
+          TAG="priscilla-release-latest"
+          ZIP="priscilla-release.zip"
+          gh release download "$TAG" -p "$ZIP" --clobber
+          URL="$(curl -fsS --max-time 180 -F "file=@${ZIP}" https://envs.sh)"
+          echo "APK_ZIP_PUBLIC_URL=${URL}"
+          NOTES="$(gh release view "$TAG" --json body -q .body 2>/dev/null || true)"
+          NOTES="$(printf '%s\n' "$NOTES" | sed '/^Public ZIP link:/d' | sed 's/[[:space:]]*$//')"
+          if [ -n "$NOTES" ]; then
+            gh release edit "$TAG" --notes "${NOTES}"$'\n'"Public ZIP link: ${URL}"
+          else
+            gh release edit "$TAG" --notes "Public ZIP link: ${URL}"
+          fi
