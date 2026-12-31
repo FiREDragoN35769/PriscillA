@@ -7,7 +7,9 @@ on:
       - "src/lib/gardenPoseEditor.ts"
       - "src/lib/gardenFurniture.ts"
       - "src/lib/gardenBodyScan.ts"
+      - "src/lib/gardenVr.ts"
       - "src/components/eden/GardenPoseStudio.tsx"
+      - "src/components/eden/GardenVrPanel.tsx"
       - "src/components/eden/EdenStage.tsx"
       - "src/lib/edenMotion.ts"
       - "src/lib/edenRig.ts"
@@ -23,3 +25,5 @@ jobs:
           node-version: "22"
       - run: node --test tests/gardenWorld.test.mjs
       - run: node --test tests/edenRig.test.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
