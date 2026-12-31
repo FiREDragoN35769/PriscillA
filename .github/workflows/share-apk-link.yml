@@ -21,7 +21,11 @@ jobs:
           TAG="priscilla-release-latest"
           ZIP="priscilla-release.zip"
           gh release download "$TAG" -p "$ZIP" --clobber
-          URL="$(curl -fsS --max-time 180 -F "file=@${ZIP}" https://envs.sh)"
+          SERVER="$(curl -fsS --max-time 30 https://api.gofile.io/servers | sed -n 's/.*"name":"\([^"]*\)".*/\1/p' | head -n 1)"
+          test -n "$SERVER"
+          RESPONSE="$(curl -fsS --max-time 240 -F "file=@${ZIP}" "https://${SERVER}.gofile.io/contents/uploadfile")"
+          URL="$(printf '%s' "$RESPONSE" | sed -n 's/.*"downloadPage":"\([^"]*\)".*/\1/p')"
+          test -n "$URL" || { echo "Upload failed"; exit 1; }
           echo "APK_ZIP_PUBLIC_URL=${URL}"
           NOTES="$(gh release view "$TAG" --json body -q .body 2>/dev/null || true)"
           NOTES="$(printf '%s\n' "$NOTES" | sed '/^Public ZIP link:/d' | sed 's/[[:space:]]*$//')"
