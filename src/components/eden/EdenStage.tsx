@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
@@ -8,9 +8,11 @@ import { identifyEdenBone } from "@/lib/edenRig";
 import { GardenPoseStudio } from "@/components/eden/GardenPoseStudio";
 import { GardenVrPanel } from "@/components/eden/GardenVrPanel";
 import {
-  applyHeadLook, dragSbsLook, initialSbsLook, phoneHeadLook, sbsViewports, shiftHeadLook,
-  startHeadLook, stereoEyeSeparation, vrActionForHit,
-  type GardenVrMode, type HeadLookState, type SbsLook, type VrAction, type VrHit,
+  applyHeadLook, bodyBoundsFromBox, clampSbsSettings, dragSbsLook, initialSbsLook, keepApartFromViewer,
+  keepOutsideBody, loadSbsSettings, phoneHeadLook, saveSbsSettings, sbsCameraFov, sbsEyeSeparation,
+  sbsPictureShift, sbsViewports, shiftHeadLook, startHeadLook, stepSbsView, vrActionForHit,
+  type BodyBounds, type GardenVrMode, type HeadLookState, type SbsLook, type SbsMoveInput, type SbsSettings,
+  type VrAction, type VrHit,
 } from "@/lib/gardenVr";
 import { applyLimbDrag, resetLimb } from "@/lib/gardenPoseEditor";
 import {
@@ -87,7 +89,7 @@ type GardenXrSession = {
   end(): Promise<void>;
   addEventListener(type: string, listener: () => void): void;
   removeEventListener(type: string, listener: () => void): void;
-  inputSources?: ArrayLike<{ gamepad?: { axes?: ArrayLike<number> } | null }>;
+  inputSources?: ArrayLike<{ gamepad?: { axes?: ArrayLike<number>; buttons?: ArrayLike<{ pressed?: boolean }> } | null }>;
 };
 type GardenXrSystem = {
   isSessionSupported(mode: string): Promise<boolean>;
@@ -102,6 +104,9 @@ type SbsState = {
   pitch: number;
   center: SbsLook;
   headCal: HeadLookState | null;
+  settings: SbsSettings;
+  move: SbsMoveInput;
+  body: BodyBounds | null;
 };
 type SceneFurnitureEntry = { kind: FurnitureKind; x: number; z: number; yaw: number; existing: boolean; group?: THREE.Group };
 const baseMaterialColors = new WeakMap<THREE.Material, THREE.Color>();
@@ -282,6 +287,32 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
   const sbsInteractRef = useRef<(() => void) | null>(null);
   const sbsRecenterRef = useRef<(() => void) | null>(null);
   const sbsPointer = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
+  const xrBodyBounds = useRef<BodyBounds | null>(null);
+  const [sbsSettings, setSbsSettings] = useState<SbsSettings>(() => loadSbsSettings());
+  const sbsSettingsRef = useRef<SbsSettings>(sbsSettings);
+  const sbsKeys = useRef<Set<string>>(new Set());
+  const [sbsAdjustOpen, setSbsAdjustOpen] = useState(false);
+  const [vrTalking, setVrTalking] = useState(false);
+  const vrTalkingRef = useRef(false);
+  const [vrReply, setVrReply] = useState("");
+  const applySbsSettings = (next: Partial<SbsSettings>) => {
+    const saved = saveSbsSettings({ ...sbsSettingsRef.current, ...next });
+    sbsSettingsRef.current = saved;
+    setSbsSettings(saved);
+    const state = sbsRef.current;
+    if (state) state.settings = saved;
+  };
+  useEffect(() => { vrTalkingRef.current = vrTalking; }, [vrTalking]);
+  useEffect(() => {
+    if (vrMode !== "off") return;
+    if (vrTalkingRef.current) {
+      vrTalkingRef.current = false;
+      window.dispatchEvent(new Event("eden:vr-talk-toggle"));
+    }
+    setVrTalking(false);
+    setVrReply("");
+    setSbsAdjustOpen(false);
+  }, [vrMode]);
   useEffect(() => {
     if (!assetPanel || !nativeFolders) return;
     if (!folderNames[assetPanel]) { setAvailable([]); setListError(""); return; }
@@ -593,6 +624,14 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       });
       xrRig.add(controller);
     }
+    const xrReticle = new THREE.Mesh(
+      new THREE.RingGeometry(0.012, 0.022, 24),
+      new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }),
+    );
+    xrReticle.position.set(0, 0, -1.2);
+    xrReticle.renderOrder = 999;
+    xrReticle.visible = false;
+    camera.add(xrReticle);
     // Stereo cameras for phone SBS point of view. Both eye pictures come from
     // the same look direction with a small left and right eye offset.
     const sbsLeft = new THREE.PerspectiveCamera(72, 1, 0.01, 10000);
@@ -610,6 +649,9 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       pitch: defaultLook.pitch,
       center: defaultLook,
       headCal: null,
+      settings: sbsSettingsRef.current,
+      move: { forward: 0, strafe: 0, up: 0 },
+      body: null,
     };
     // Cyan highlight marker and segment for the selected limb. It sits over the
     // scene and does not touch the skinned mesh or its materials.
@@ -800,16 +842,46 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       state.headCal = null;
       state.quaternion.setFromEuler(new THREE.Euler(state.pitch, state.yaw, 0, "YXZ"));
     };
-    const renderSbs = () => {
+    let sbsBoundsTick = 0;
+    const renderSbs = (delta = 0) => {
       const state = sbsRef.current;
       if (!state) return false;
       const w = hostElement.clientWidth, h = hostElement.clientHeight;
       if (!w || !h) return true;
+      const settings = clampSbsSettings(state.settings);
+      const keys = sbsKeys.current;
+      const keyInput: SbsMoveInput = {
+        forward: (keys.has("w") ? 1 : 0) - (keys.has("s") ? 1 : 0),
+        strafe: (keys.has("d") ? 1 : 0) - (keys.has("a") ? 1 : 0),
+        up: (keys.has("e") ? 1 : 0) - (keys.has("q") ? 1 : 0),
+      };
+      const move: SbsMoveInput = {
+        forward: Math.max(-1, Math.min(1, keyInput.forward + state.move.forward)),
+        strafe: Math.max(-1, Math.min(1, keyInput.strafe + state.move.strafe)),
+        up: Math.max(-1, Math.min(1, keyInput.up + state.move.up)),
+      };
+      if (move.forward || move.strafe || move.up) {
+        const next = stepSbsView(state.position, state.yaw, move, delta);
+        state.position.set(next.x, next.y, next.z);
+      }
+      const body = models.current.body;
+      if (body && (!state.body || sbsBoundsTick++ % 30 === 0)) {
+        body.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(body);
+        if (!box.isEmpty()) state.body = bodyBoundsFromBox(box);
+      }
+      if (state.body) {
+        const kept = keepOutsideBody({ x: state.position.x, z: state.position.z }, state.body);
+        state.position.x = kept.x;
+        state.position.z = kept.z;
+      }
       const view = sbsViewports(w, h);
       const baseQuaternion = new THREE.Quaternion().setFromEuler(new THREE.Euler(state.pitch, state.yaw, 0, "YXZ"));
       state.quaternion.copy(baseQuaternion);
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(baseQuaternion);
-      const halfIpd = stereoEyeSeparation() / 2;
+      const halfIpd = sbsEyeSeparation(settings) / 2;
+      const fov = sbsCameraFov(settings);
+      const shiftPx = sbsPictureShift(settings) * view.left.width;
       const eyes: readonly [typeof view.left, THREE.PerspectiveCamera, number][] = [
         [view.left, state.left, -1],
         [view.right, state.right, 1],
@@ -817,8 +889,11 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       for (const [eye, cameraForEye, side] of eyes) {
         cameraForEye.position.copy(state.position).addScaledVector(right, side * halfIpd);
         cameraForEye.quaternion.copy(baseQuaternion);
+        cameraForEye.fov = fov;
         cameraForEye.aspect = eye.width / eye.height;
         cameraForEye.updateProjectionMatrix();
+        if (shiftPx) cameraForEye.setViewOffset(eye.width, eye.height, -side * shiftPx, 0, eye.width, eye.height);
+        else cameraForEye.clearViewOffset();
         cameraForEye.updateMatrixWorld(true);
         renderer.setViewport(eye.x, eye.y, eye.width, eye.height);
         renderer.setScissor(eye.x, eye.y, eye.width, eye.height);
@@ -829,12 +904,25 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       renderer.setViewport(0, 0, w, h);
       return true;
     };
+    let xrTalkHeld = false;
+    let xrBoundsTick = 0;
     const xrLocomotion = (delta: number) => {
       if (!renderer.xr.isPresenting) return;
       const sources = xrSessionRef.current?.inputSources;
       const rig = xrRigRef.current;
       if (!sources || !rig) return;
       for (const source of Array.from(sources)) {
+        const buttons = source.gamepad?.buttons;
+        if (buttons && buttons.length > 5) {
+          const talkPressed = Boolean(buttons[4]?.pressed || buttons[5]?.pressed);
+          if (talkPressed && !xrTalkHeld) {
+            xrTalkHeld = true;
+            setVrTalking(previous => !previous);
+            window.dispatchEvent(new Event("eden:vr-talk-toggle"));
+          } else if (!talkPressed) {
+            xrTalkHeld = false;
+          }
+        }
         const axes = source.gamepad?.axes;
         if (!axes || axes.length < 2) continue;
         const forwardAxis = axes.length >= 4 ? axes[3] : axes[1];
@@ -850,6 +938,19 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
         }
         if (Math.abs(turnAxis) > 0.55) rig.rotation.y -= Math.sign(turnAxis) * delta * 1.6;
       }
+      const body = models.current.body;
+      if (body && xrBoundsTick++ % 30 === 0) {
+        body.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(body);
+        if (!box.isEmpty()) xrBodyBounds.current = bodyBoundsFromBox(box, 0.12);
+      }
+      const bounds = xrBodyBounds.current;
+      if (bounds) {
+        const world = camera.getWorldPosition(new THREE.Vector3());
+        const kept = keepOutsideBody({ x: world.x, z: world.z }, bounds);
+        rig.position.x += kept.x - world.x;
+        rig.position.z += kept.z - world.z;
+      }
     };
     const clock = new THREE.Clock();
     const animate = () => {
@@ -858,13 +959,15 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       motion.current?.update(delta);
       updateHighlight();
       if (renderer.xr.isPresenting) {
+        xrReticle.visible = true;
         xrLocomotion(delta);
         renderer.render(scene, camera);
         return;
       }
+      xrReticle.visible = false;
       const vr = vrModeRef.current;
       if (vr !== "sbs") updateScout(delta);
-      if (vr === "sbs" && renderSbs()) return;
+      if (vr === "sbs" && renderSbs(delta)) return;
       controls.update();
       renderer.render(scene, camera);
     };
@@ -892,6 +995,10 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
           else material?.dispose?.();
         });
       }
+      camera.remove(xrReticle);
+      xrReticle.geometry.dispose();
+      (xrReticle.material as THREE.Material).dispose();
+      xrBodyBounds.current = null;
       scene.remove(xrRig);
       stopBrightness();
       window.removeEventListener("eden:flyby-start", startScout);
@@ -1420,8 +1527,13 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     } else if (action.type === "sit") {
       sitOnFurniture(action.furniture);
     } else if (action.type === "walk") {
-      const moved = motion.current?.goTo(action.x, action.z) ?? false;
-      setStatus(moved ? "Walking to that spot." : "Load my 3D body first.");
+      const viewer = new THREE.Vector3();
+      const sbsViewer = sbsRef.current;
+      if (vrModeRef.current === "sbs" && sbsViewer) viewer.copy(sbsViewer.position);
+      else if (cameraRef.current) cameraRef.current.getWorldPosition(viewer);
+      const apart = keepApartFromViewer({ x: action.x, z: action.z }, { x: viewer.x, z: viewer.z });
+      const moved = motion.current?.goTo(apart.x, apart.z) ?? false;
+      setStatus(moved ? "Walking to that spot. She stops before your body." : "Load my 3D body first.");
     }
   };
   const enterSbs = () => {
@@ -1432,6 +1544,14 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     const body = models.current.body;
     const focus = body ? new THREE.Box3().setFromObject(body).getCenter(new THREE.Vector3()) : new THREE.Vector3(0, 0.95, 0);
     state.position.copy(camera.position);
+    state.settings = sbsSettingsRef.current;
+    state.move = { forward: 0, strafe: 0, up: 0 };
+    state.body = null;
+    if (body) {
+      body.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(body);
+      if (!box.isEmpty()) state.body = bodyBoundsFromBox(box);
+    }
     const look = initialSbsLook(
       { x: camera.position.x, y: camera.position.y, z: camera.position.z },
       { x: focus.x, y: focus.y, z: focus.z },
@@ -1440,6 +1560,11 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     state.pitch = look.pitch;
     state.center = { yaw: look.yaw, pitch: look.pitch };
     state.headCal = null;
+    if (state.body) {
+      const kept = keepOutsideBody({ x: state.position.x, z: state.position.z }, state.body);
+      state.position.x = kept.x;
+      state.position.z = kept.z;
+    }
     state.quaternion.setFromEuler(new THREE.Euler(look.pitch, look.yaw, 0, "YXZ"));
     setHeadTracking("waiting");
     vrModeRef.current = "sbs";
@@ -1454,7 +1579,7 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
         }
       }).catch(() => undefined);
     }
-    setStatus("Phone SBS POV is on. Move your phone to look around. Drag the screen to look too. Tap an object to interact.");
+    setStatus("Phone SBS POV is on. Use Screen to adjust the pictures, the six buttons or W A S D Q E to move, and Talk to speak.");
   };
   const exitVr = () => {
     const session = xrSessionRef.current;
@@ -1497,7 +1622,8 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       if (controlsRef.current) controlsRef.current.enabled = false;
       const rig = xrRigRef.current;
       if (rig) { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); }
-      setStatus("Meta Quest VR is on. Point a controller at objects and press the trigger. Use the thumbstick to move and turn.");
+      xrBodyBounds.current = null;
+      setStatus("Meta Quest VR is on. Point a controller at objects and press the trigger. Use the thumbstick to move and turn. Press A, X, B or Y to start or stop talking.");
     } catch (error) {
       setStatus("Could not start headset VR: " + (error instanceof Error ? error.message : String(error)));
     } finally {
@@ -1536,6 +1662,77 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     sbsPointer.current = null;
     if (!pointer.moved) sbsInteractRef.current?.();
   };
+  const onSbsWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    const direction = event.deltaY > 0 ? -1 : 1;
+    applySbsSettings({ zoom: sbsSettingsRef.current.zoom + direction * 0.05 });
+  };
+  const sbsHold = (axis: keyof SbsMoveInput, value: number) => {
+    const stop = (event: ReactPointerEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      const state = sbsRef.current;
+      if (state) state.move[axis] = 0;
+    };
+    return {
+      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+        event.stopPropagation();
+        const state = sbsRef.current;
+        if (state) state.move[axis] = value;
+      },
+      onPointerUp: stop,
+      onPointerLeave: stop,
+      onPointerCancel: stop,
+    };
+  };
+  useEffect(() => {
+    const onReply = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text;
+      if (typeof text === "string") setVrReply(text.slice(0, 200));
+    };
+    window.addEventListener("eden:vr-reply", onReply);
+    return () => window.removeEventListener("eden:vr-reply", onReply);
+  }, []);
+  useEffect(() => {
+    if (vrMode !== "sbs") { sbsKeys.current.clear(); return; }
+    const down = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      const key = event.key.toLowerCase();
+      if (key.startsWith("arrow")) {
+        const state = sbsRef.current;
+        if (state) {
+          const yawStep = key === "arrowleft" ? -0.06 : key === "arrowright" ? 0.06 : 0;
+          const pitchStep = key === "arrowup" ? 0.04 : key === "arrowdown" ? -0.04 : 0;
+          if (state.headCal) {
+            state.headCal = shiftHeadLook(state.headCal, yawStep, pitchStep);
+            const next = applyHeadLook(state.headCal, state.headCal.device);
+            state.yaw = next.yaw;
+            state.pitch = next.pitch;
+          } else {
+            state.yaw += yawStep;
+            state.pitch = Math.max(-1.2, Math.min(1.2, state.pitch + pitchStep));
+          }
+          state.quaternion.setFromEuler(new THREE.Euler(state.pitch, state.yaw, 0, "YXZ"));
+        }
+        event.preventDefault();
+        return;
+      }
+      if (key === "w" || key === "a" || key === "s" || key === "d" || key === "q" || key === "e") {
+        sbsKeys.current.add(key);
+        event.preventDefault();
+      }
+    };
+    const up = (event: KeyboardEvent) => { sbsKeys.current.delete(event.key.toLowerCase()); };
+    const clearKeys = () => sbsKeys.current.clear();
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", clearKeys);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", clearKeys);
+      sbsKeys.current.clear();
+    };
+  }, [vrMode]);
   useEffect(() => {
     if (vrMode !== "sbs") { setHeadTracking("off"); return; }
     setHeadTracking("waiting");
@@ -1693,20 +1890,52 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
       onEnterXr={() => { void enterXr(); }} onExit={exitVr} onClose={() => setVrPanelOpen(false)} />}
     {vrMode === "sbs" && <div aria-label="Phone SBS look and interact"
       className="absolute inset-0 z-20 touch-none" onPointerDown={onSbsPointerDown}
-      onPointerMove={onSbsPointerMove} onPointerUp={onSbsPointerUp} onPointerCancel={onSbsPointerUp}>
-      <div className="pointer-events-none absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-200 bg-cyan-300/40" />
+      onPointerMove={onSbsPointerMove} onPointerUp={onSbsPointerUp} onPointerCancel={onSbsPointerUp}
+      onWheel={onSbsWheel}>
+      <div className="pointer-events-none absolute left-1/4 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-200 bg-cyan-300/40" />
+      <div className="pointer-events-none absolute left-3/4 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-200 bg-cyan-300/40" />
       <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/25" />
-      <p className="pointer-events-none absolute bottom-24 left-2 right-2 rounded bg-black/60 px-2 py-1 text-center text-[11px] text-cyan-100">Move your phone to look around. Drag to look too. Tap an object to interact.</p>
-      <p className="pointer-events-none absolute bottom-14 left-2 right-2 text-center text-[10px] text-cyan-200">{headTracking === "on" ? "Head tracking is on." : headTracking === "waiting" ? "Checking head tracking..." : "Head tracking is off. Drag the screen to look."}</p>
+      <p className="pointer-events-none absolute bottom-2 left-2 right-2 rounded bg-black/60 px-2 py-1 text-center text-[10px] text-cyan-100">Move your phone or drag to look. Six buttons move you. Tap an object to interact.</p>
+      <p className="pointer-events-none absolute bottom-9 left-2 right-2 text-center text-[10px] text-cyan-200">{headTracking === "on" ? "Head tracking is on." : headTracking === "waiting" ? "Checking head tracking..." : "Head tracking is off. Drag the screen to look."}</p>
+      {vrReply && <p className="pointer-events-none absolute bottom-14 left-2 right-2 rounded bg-black/70 px-2 py-1 text-center text-xs text-amber-100">{vrReply}</p>}
       {status && <p role="status" className="pointer-events-none absolute left-2 top-2 max-w-[50%] rounded bg-black/60 px-2 py-1 text-[10px] text-cyan-100">{status}</p>}
     </div>}
-    {vrMode === "sbs" && <div className="absolute right-2 top-2 z-30 flex gap-1">
+    {vrMode === "sbs" && <div className="absolute bottom-24 left-2 z-30 grid grid-cols-3 gap-1" aria-label="Six move buttons">
+      <button type="button" {...sbsHold("forward", 1)} className="rounded border border-cyan-400 bg-black/80 px-2 py-1.5 text-[11px] font-semibold text-cyan-100" aria-label="Move forward">Forward</button>
+      <span className="pointer-events-none" />
+      <span className="pointer-events-none" />
+      <button type="button" {...sbsHold("strafe", -1)} className="rounded border border-cyan-400 bg-black/80 px-2 py-1.5 text-[11px] font-semibold text-cyan-100" aria-label="Move left">Left</button>
+      <button type="button" {...sbsHold("forward", -1)} className="rounded border border-cyan-400 bg-black/80 px-2 py-1.5 text-[11px] font-semibold text-cyan-100" aria-label="Move back">Back</button>
+      <button type="button" {...sbsHold("strafe", 1)} className="rounded border border-cyan-400 bg-black/80 px-2 py-1.5 text-[11px] font-semibold text-cyan-100" aria-label="Move right">Right</button>
+      <button type="button" {...sbsHold("up", 1)} className="rounded border border-cyan-400 bg-black/80 px-2 py-1.5 text-[11px] font-semibold text-cyan-100" aria-label="Move up">Up</button>
+      <button type="button" {...sbsHold("up", -1)} className="rounded border border-cyan-400 bg-black/80 px-2 py-1.5 text-[11px] font-semibold text-cyan-100" aria-label="Move down">Down</button>
+    </div>}
+    {vrMode === "sbs" && <div className="absolute right-2 top-2 z-30 flex max-w-[70%] flex-wrap justify-end gap-1">
       <button type="button" onClick={() => sbsRecenterRef.current?.()}
         className="rounded border border-cyan-300 bg-black/80 px-3 py-1.5 text-xs font-semibold text-cyan-100"
         aria-label="Center phone VR view">Center view</button>
+      <button type="button" onClick={() => setSbsAdjustOpen(open => !open)}
+        className="rounded border border-cyan-300 bg-black/80 px-3 py-1.5 text-xs font-semibold text-cyan-100"
+        aria-label="Adjust phone screen pictures" aria-expanded={sbsAdjustOpen}>Screen</button>
+      <button type="button" onClick={() => { setVrTalking(previous => !previous); window.dispatchEvent(new Event("eden:vr-talk-toggle")); }}
+        className="rounded border border-amber-300 bg-black/80 px-3 py-1.5 text-xs font-semibold text-amber-100"
+        aria-label={vrTalking ? "Stop talking to companion" : "Talk to companion"} aria-pressed={vrTalking}>{vrTalking ? "Stop talk" : "Talk"}</button>
       <button type="button" onClick={exitVr}
         className="rounded border border-cyan-300 bg-black/80 px-3 py-1.5 text-xs font-semibold text-cyan-100"
         aria-label="Exit phone VR">Exit VR</button>
+    </div>}
+    {vrMode === "sbs" && sbsAdjustOpen && <div className="absolute right-2 top-14 z-30 w-64 rounded border border-cyan-500 bg-black/95 p-2 text-[11px] text-cyan-50" aria-label="Phone screen adjust">
+      <p className="mb-1 text-xs font-semibold text-cyan-200">Screen adjust</p>
+      <label className="block">Eye gap: in / out
+        <input type="range" min="0.5" max="2" step="0.05" value={sbsSettings.eyeGap} onChange={event => applySbsSettings({ eyeGap: Number(event.target.value) })} className="w-full" aria-label="Eye gap in or out" />
+      </label>
+      <label className="block">Pictures: side to side
+        <input type="range" min="-0.25" max="0.25" step="0.01" value={sbsSettings.pictureShift} onChange={event => applySbsSettings({ pictureShift: Number(event.target.value) })} className="w-full" aria-label="Move eye pictures side to side" />
+      </label>
+      <label className="block">Zoom: in / out
+        <input type="range" min="0.5" max="2" step="0.05" value={sbsSettings.zoom} onChange={event => applySbsSettings({ zoom: Number(event.target.value) })} className="w-full" aria-label="Zoom in or out" />
+      </label>
+      <button type="button" onClick={() => applySbsSettings({ eyeGap: 1, pictureShift: 0, zoom: 1 })} className="mt-1 rounded border border-cyan-500 px-2 py-0.5 text-cyan-100">Reset screen</button>
     </div>}
     {studioOpen && activeLimb && <div aria-label="Drag on the stage to move the selected limb"
       className="absolute inset-0 z-20 cursor-grab touch-none active:cursor-grabbing"

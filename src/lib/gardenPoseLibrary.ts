@@ -156,6 +156,12 @@ const BUILT_IN_POSES: readonly GardenPose[] = [
       leftArm: [0, 0, -1.05], leftForeArm: [-0.14, 0, 0],
       head: [0, 0.12, 0],
     }),
+  pose("hug", "Hug",
+    "Open both arms forward for a hug.", 0, {
+      leftArm: [-1.1, 0, -0.25], rightArm: [-1.1, 0, 0.25],
+      leftForeArm: [-0.6, 0, -0.35], rightForeArm: [-0.6, 0, 0.35],
+      spine: [0.06, 0, 0], head: [0.05, 0, 0],
+    }),
 ];
 
 export function builtInPoses(): GardenPose[] {
@@ -369,6 +375,9 @@ export function poseRequestFromChat(message: string, poses: readonly GardenPose[
   if (/^(?:what|how|why|when|where|who|explain|describe|tell me about|can i|should i)\b/.test(text)) return null;
   if (/^(?:do|does|did)\s+(?:you|i|we|they|it|your)\b/.test(text)) return null;
   if (/\b(?:explain|describe|tell me about|how does|how do|what is|why)\b/.test(text)) return null;
+  if (/\b(?:hug|embrace)\s+me\b|\bgive\s+me\s+a\s+hug\b|^hug$/.test(text)) {
+    return { kind: "pose", poseId: "hug", poseName: "Hug" };
+  }
   if (!ADDRESS.test(text) && !DIRECT.test(text)) return null;
 
   const sit = SIT_PHRASE.test(text);

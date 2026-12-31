@@ -47,8 +47,8 @@ export interface HeadLookState {
 }
 
 export const SBS_MAX_PITCH = 1.2;
-export const SBS_INSTRUCTIONS = "Head tracking uses your phone motion sensor. Move your phone to look around. Drag the screen to look too. Tap the companion to wave, tap furniture to sit, tap your scan to greet it, or tap the floor to walk there.";
-export const XR_INSTRUCTIONS = "Point a controller at the companion to wave, at furniture to sit, at your body scan to greet it, or at the floor to walk there. Use the thumbstick to move and turn.";
+export const SBS_INSTRUCTIONS = "Head tracking uses your phone motion sensor. Move your phone to look around. Drag the screen to look too. Use the six move buttons or W A S D Q E to move, arrow keys to turn, and the mouse wheel or Screen adjust to line up the pictures and zoom. Tap an object to interact. Press Talk to speak, then press Talk again to stop.";
+export const XR_INSTRUCTIONS = "Point a controller at the companion to wave, at furniture to sit, at your body scan to greet it, or at the floor to walk there. Use the thumbstick to move and turn. Press A, X, B or Y on a controller to start or stop talking. A small ring in the center shows your cursor.";
 
 /**
  * Eye distance in stage units. The stage normalizes a character to about 2
@@ -194,6 +194,164 @@ export function vrActionForHit(hit: VrHit): VrAction {
   if (hit.type === "scan") return { type: "greet-scan" };
   if (hit.type === "furniture") return { type: "sit", furniture: hit.furniture };
   return { type: "walk", x: hit.x, z: hit.z };
+}
+
+/** Phone SBS screen adjustment settings. */
+export interface SbsSettings {
+  /** Eye gap multiplier. 0.5 moves the eyes closer, 2 makes the gap wider. */
+  eyeGap: number;
+  /** Move the two pictures apart (positive) or together (negative), as a fraction of half the screen. */
+  pictureShift: number;
+  /** Zoom factor. 0.5 zooms out, 2 zooms in. */
+  zoom: number;
+}
+
+export interface SbsMoveInput {
+  forward: number;
+  strafe: number;
+  up: number;
+}
+
+export interface SbsPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Full-body boundary circle on the floor around a body. */
+export interface BodyBounds {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export const SBS_SETTINGS_STORAGE_KEY = "garden-vr-sbs-settings-v1";
+export const SBS_BASE_FOV = 72;
+export const SBS_DEFAULT_SETTINGS: SbsSettings = { eyeGap: 1, pictureShift: 0, zoom: 1 };
+
+/** Keep every SBS screen setting inside a safe range. Bad values fall back to the default. */
+export function clampSbsSettings(input: Partial<SbsSettings> | null | undefined): SbsSettings {
+  const value = input && typeof input === "object" ? input : {};
+  const limit = (raw: unknown, min: number, max: number, fallback: number) => {
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+  };
+  return {
+    eyeGap: limit(value.eyeGap, 0.5, 2, 1),
+    pictureShift: limit(value.pictureShift, -0.25, 0.25, 0),
+    zoom: limit(value.zoom, 0.5, 2, 1),
+  };
+}
+
+export function loadSbsSettings(storage?: { getItem(key: string): string | null }): SbsSettings {
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    if (!store) return { ...SBS_DEFAULT_SETTINGS };
+    return clampSbsSettings(JSON.parse(store.getItem(SBS_SETTINGS_STORAGE_KEY) || "{}"));
+  } catch { return { ...SBS_DEFAULT_SETTINGS }; }
+}
+
+export function saveSbsSettings(
+  settings: Partial<SbsSettings>,
+  storage?: { setItem(key: string, value: string): void },
+): SbsSettings {
+  const next = clampSbsSettings(settings);
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    store?.setItem(SBS_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+  } catch { /* Keep the values for this session when storage is full. */ }
+  return next;
+}
+
+/** Eye gap in stage units for the phone SBS cameras. */
+export function sbsEyeSeparation(settings: Partial<SbsSettings> = {}, ipdMeters = 0.064): number {
+  return stereoEyeSeparation(ipdMeters) * clampSbsSettings(settings).eyeGap;
+}
+
+/** Field of view for the phone SBS cameras. A larger zoom gives a narrower view. */
+export function sbsCameraFov(settings: Partial<SbsSettings> = {}): number {
+  const zoom = clampSbsSettings(settings).zoom;
+  return Math.max(20, Math.min(120, SBS_BASE_FOV / zoom));
+}
+
+/** Horizontal shift of one eye picture as a fraction of the half screen width. */
+export function sbsPictureShift(settings: Partial<SbsSettings> = {}): number {
+  return clampSbsSettings(settings).pictureShift;
+}
+
+/**
+ * One step of six-way movement in phone SBS: forward and back, left and right,
+ * up and down. The forward direction follows the current view yaw.
+ */
+export function stepSbsView(
+  position: SbsPoint,
+  yaw: number,
+  input: SbsMoveInput,
+  dt: number,
+  speed = 1.2,
+): SbsPoint {
+  const clamp = (value: number) => Math.max(-1, Math.min(1, Number.isFinite(value) ? value : 0));
+  const f = clamp(input.forward);
+  const s = clamp(input.strafe);
+  const u = clamp(input.up);
+  const seconds = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
+  const rate = Number.isFinite(speed) ? Math.max(0, speed) : 1.2;
+  const step = seconds * rate;
+  const sin = Math.sin(Number.isFinite(yaw) ? yaw : 0);
+  const cos = Math.cos(Number.isFinite(yaw) ? yaw : 0);
+  return {
+    x: position.x + (-sin * f + cos * s) * step,
+    y: Math.max(0.1, Math.min(4, position.y + u * step)),
+    z: position.z + (-cos * f - sin * s) * step,
+  };
+}
+
+/** Full-body boundary circle from a box around the companion. */
+export function bodyBoundsFromBox(
+  box: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
+  margin = 0.08,
+): BodyBounds {
+  const width = Math.max(0, box.max.x - box.min.x);
+  const depth = Math.max(0, box.max.z - box.min.z);
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, margin) : 0.08;
+  return {
+    x: (box.min.x + box.max.x) / 2,
+    z: (box.min.z + box.max.z) / 2,
+    radius: Math.max(width, depth) / 2 + safeMargin,
+  };
+}
+
+/** Push a viewer position out of the companion body, so the two bodies never merge. */
+export function keepOutsideBody(
+  position: { x: number; z: number },
+  body: BodyBounds,
+  minDistance = 0,
+): { x: number; z: number } {
+  const dx = position.x - body.x;
+  const dz = position.z - body.z;
+  const distance = Math.hypot(dx, dz);
+  const limit = Math.max(0, body.radius + (Number.isFinite(minDistance) ? minDistance : 0));
+  if (distance >= limit) return { x: position.x, z: position.z };
+  if (distance < 0.0001) return { x: body.x, z: body.z + limit };
+  return { x: body.x + (dx / distance) * limit, z: body.z + (dz / distance) * limit };
+}
+
+/** Keep a companion walk target a small gap away from the viewer. */
+export function keepApartFromViewer(
+  target: { x: number; z: number },
+  viewer: { x: number; z: number },
+  gap = 0.6,
+): { x: number; z: number } {
+  const distanceLimit = Number.isFinite(gap) ? Math.max(0, gap) : 0.6;
+  const dx = target.x - viewer.x;
+  const dz = target.z - viewer.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance >= distanceLimit) return { x: target.x, z: target.z };
+  if (distance < 0.0001) return { x: viewer.x, z: viewer.z - distanceLimit };
+  return {
+    x: viewer.x + (dx / distance) * distanceLimit,
+    z: viewer.z + (dz / distance) * distanceLimit,
+  };
 }
 
 /** Short honest status for the Meta Quest WebXR button. */

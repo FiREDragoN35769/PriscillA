@@ -102,6 +102,7 @@ export function ChatPanel() {
   }, []);
 
   const speakReply = useCallback((reply: string) => {
+    window.dispatchEvent(new CustomEvent("eden:vr-reply", { detail: { text: reply } }));
     if (!speechEnabled) return;
     spokenGuardRef.current = { text: reply.toLowerCase(), until: Date.now() + Math.min(90000, 2500 + reply.length * 90) };
     const animate = (action: EdeNAction) =>
@@ -367,6 +368,13 @@ export function ChatPanel() {
     if (voiceModeRef.current) exitVoiceMode();
     else void enterVoiceMode();
   };
+  const vrTalkRef = useRef<() => void>(() => {});
+  vrTalkRef.current = toggleVoiceMode;
+  useEffect(() => {
+    const onVrTalk = () => vrTalkRef.current();
+    window.addEventListener("eden:vr-talk-toggle", onVrTalk);
+    return () => window.removeEventListener("eden:vr-talk-toggle", onVrTalk);
+  }, []);
 
   useEffect(() => {
     if (!hasNativeEdenVoice()) return;

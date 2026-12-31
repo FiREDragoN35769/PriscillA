@@ -30,7 +30,7 @@ export function GardenVrPanel(props: GardenVrPanelProps) {
         ? "Head tracking is not active in this browser. Drag the screen to look."
         : "Head tracking uses the phone motion sensor, so the page must be opened on a secure HTTPS link. On iPhone, tap Allow when the browser asks for Motion & Orientation access.";
   return <div role="dialog" aria-label="Garden VR options"
-    className="absolute left-2 right-2 top-2 z-30 max-h-[62%] overflow-y-auto rounded border border-cyan-700 bg-black/95 p-3 text-sm text-cyan-50 shadow-xl">
+    className="pointer-events-auto absolute left-2 right-2 top-12 z-30 max-h-[62%] overflow-y-auto rounded border border-cyan-700 bg-black/95 p-3 text-sm text-cyan-50 shadow-xl">
     <div className="mb-2 flex items-center justify-between gap-2 border-b border-cyan-800 pb-2">
       <h2 className="text-sm font-semibold text-cyan-200">Garden VR</h2>
       <button type="button" className="rounded border border-cyan-600 px-3 py-1 text-xs text-cyan-100"
@@ -54,6 +54,8 @@ export function GardenVrPanel(props: GardenVrPanelProps) {
     <div className="mt-2 space-y-1 text-[11px] text-cyan-100">
       <p><strong className="text-cyan-200">Phone SBS:</strong> {SBS_INSTRUCTIONS} {phoneHead}</p>
       <p><strong className="text-cyan-200">Meta Quest 3:</strong> {XR_INSTRUCTIONS} Open this app in the Meta Quest browser, put the headset on, then tap Enter Meta Quest VR.</p>
+      <p><strong className="text-cyan-200">Screen adjust and voice:</strong> In Phone SBS, open Screen to move the eye gap in or out, move the two pictures side to side, and zoom in or out. The stage saves these values on the phone. Press Talk to speak to your companion. Her reply plays as speech and shows as text in the SBS view. In Meta Quest VR, press A, X, B or Y on a controller to start or stop talking.</p>
+      <p><strong className="text-cyan-200">Body boundary:</strong> The stage keeps a circle around your companion. Your view cannot move inside her body, and she stops before she walks into you.</p>
       <p className="text-cyan-300">Phone SBS gives two eye pictures but no lens warp. A phone headset with lenses works best. Use Center view in phone VR to line the view up again. Headset mode needs a browser with WebXR.</p>
     </div>
   </div>;
