@@ -369,6 +369,26 @@ export class EdeNMotionController {
     this.seat = null;
   }
 
+  /** Walk to a floor point chosen in VR or by tapping the stage floor. */
+  goTo(x: number, z: number): boolean {
+    const dx = x - this.actor.position.x;
+    const dz = z - this.actor.position.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance < 0.05) return false;
+    this.poseHold = false;
+    this.seat = null;
+    this.actor.rotation.y = Math.atan2(dx, dz);
+    this.proceduralYaw = 0;
+    if (this.capabilities.legRigged) {
+      this.walkTarget = new THREE.Vector3(x, 0, z);
+      return this.play("walk");
+    }
+    const step = Math.min(1, Math.max(0.1, this.radiusLimit) / distance);
+    this.actor.position.x += dx * step;
+    this.actor.position.z += dz * step;
+    return true;
+  }
+
   private rotate(role: EdenBoneRole, axis: "x" | "y" | "z", amount: number) {
     const bone = this.named[role];
     if (!bone || this.clipControlledBones.has(bone)) return;

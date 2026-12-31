@@ -1,0 +1,52 @@
+import {
+  SBS_INSTRUCTIONS, XR_INSTRUCTIONS, vrSupportMessage, type GardenVrMode,
+} from "@/lib/gardenVr";
+
+export interface GardenVrPanelProps {
+  vrMode: GardenVrMode;
+  xrSupported: boolean | null;
+  xrBusy: boolean;
+  status?: string;
+  onEnterSbs: () => void;
+  onEnterXr: () => void;
+  onExit: () => void;
+  onClose: () => void;
+}
+
+/**
+ * VR options panel: phone SBS point of view and Meta Quest 3 WebXR.
+ * Works over the Garden 3D stage without changing the rest of the app.
+ */
+export function GardenVrPanel(props: GardenVrPanelProps) {
+  const xrMessage = props.xrSupported === null
+    ? "Checking headset VR support in this browser..."
+    : vrSupportMessage(true, props.xrSupported);
+  return <div role="dialog" aria-label="Garden VR options"
+    className="absolute left-2 right-2 top-2 z-30 max-h-[62%] overflow-y-auto rounded border border-cyan-700 bg-black/95 p-3 text-sm text-cyan-50 shadow-xl">
+    <div className="mb-2 flex items-center justify-between gap-2 border-b border-cyan-800 pb-2">
+      <h2 className="text-sm font-semibold text-cyan-200">Garden VR</h2>
+      <button type="button" className="rounded border border-cyan-600 px-3 py-1 text-xs text-cyan-100"
+        onClick={props.onClose}>× Close</button>
+    </div>
+    <p className="text-xs text-cyan-100">POV means your own point of view. SBS puts the left eye and right eye pictures side by side on your phone screen for a phone headset.</p>
+    <div className="mt-2 flex flex-wrap gap-2">
+      <button type="button" disabled={props.vrMode !== "off"} onClick={props.onEnterSbs}
+        className="rounded border border-cyan-300 bg-cyan-900/50 px-3 py-2 text-xs font-semibold text-cyan-50 disabled:opacity-40">
+        Phone SBS POV
+      </button>
+      <button type="button" disabled={props.xrBusy || props.vrMode !== "off"} onClick={props.onEnterXr}
+        className="rounded border border-cyan-300 bg-cyan-900/50 px-3 py-2 text-xs font-semibold text-cyan-50 disabled:opacity-40">
+        {props.xrBusy ? "Opening headset VR..." : "Enter Meta Quest VR"}
+      </button>
+      {props.vrMode !== "off" && <button type="button" onClick={props.onExit}
+        className="rounded border border-amber-500 px-3 py-2 text-xs font-semibold text-amber-100">Exit VR</button>}
+    </div>
+    <p className="mt-2 text-xs text-cyan-200" role="status">{xrMessage}</p>
+    {props.status && <p className="mt-1 text-xs text-amber-200" role="status">{props.status}</p>}
+    <div className="mt-2 space-y-1 text-[11px] text-cyan-100">
+      <p><strong className="text-cyan-200">Phone SBS:</strong> {SBS_INSTRUCTIONS}</p>
+      <p><strong className="text-cyan-200">Meta Quest 3:</strong> {XR_INSTRUCTIONS} Open this app in the Meta Quest browser, put the headset on, then tap Enter Meta Quest VR.</p>
+      <p className="text-cyan-300">Phone SBS gives two eye pictures but no lens warp. A phone headset with lenses works best. Headset mode needs a browser with WebXR.</p>
+    </div>
+  </div>;
+}

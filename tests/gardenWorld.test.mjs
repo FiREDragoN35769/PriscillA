@@ -188,3 +188,37 @@ test("body scan import validates files, fits height and keeps state on the phone
   assert.match(scanGreetingMessage(), /body scan/i);
   assert.equal(poseLibraryPrompt(builtInPoses()).includes("Sit down (chair)"), true);
 });
+
+import { stereoEyeSeparation, sbsViewports, initialSbsLook, dragSbsLook, vrActionForHit, vrSupportMessage } from "../src/lib/gardenVr.ts";
+
+test("phone SBS gives two correct eye views and look controls", () => {
+  const eye = stereoEyeSeparation();
+  assert.ok(eye > 0.04 && eye < 0.12, "eye gap fits the stage scale");
+  assert.ok(Math.abs(eye - 0.064 / 0.9) < 1e-9);
+  assert.equal(stereoEyeSeparation(0.064, 0.9, 0.05), 0.05, "eye gap stays under the safe limit");
+  const views = sbsViewports(1000, 500);
+  assert.deepEqual(views.left, { x: 0, y: 0, width: 500, height: 500 });
+  assert.deepEqual(views.right, { x: 500, y: 0, width: 500, height: 500 });
+  const odd = sbsViewports(101, 501);
+  assert.equal(odd.left.width, 50);
+  assert.equal(odd.right.width, 50);
+  assert.equal(odd.right.x, 51);
+  const look = initialSbsLook({ x: 0, y: 1.5, z: 4.4 }, { x: 0, y: 1, z: 0 });
+  assert.ok(Math.abs(look.yaw) < 0.001);
+  assert.ok(look.pitch < 0);
+  const dragged = dragSbsLook(look, 100, -40);
+  assert.ok(dragged.yaw > look.yaw);
+  assert.ok(dragged.pitch < look.pitch);
+  assert.ok(Math.abs(dragSbsLook({ yaw: 0, pitch: 1.15 }, 0, 500).pitch - 1.2) < 1e-9, "pitch stays clamped");
+  assert.ok(Math.abs(dragSbsLook({ yaw: 0, pitch: -1.15 }, 0, -500).pitch + 1.2) < 1e-9);
+});
+
+test("VR interaction maps gaze and controller hits to environment actions", () => {
+  assert.deepEqual(vrActionForHit({ type: "companion" }), { type: "wave" });
+  assert.deepEqual(vrActionForHit({ type: "scan" }), { type: "greet-scan" });
+  assert.deepEqual(vrActionForHit({ type: "furniture", furniture: "couch" }), { type: "sit", furniture: "couch" });
+  assert.deepEqual(vrActionForHit({ type: "floor", x: 1, z: -2 }), { type: "walk", x: 1, z: -2 });
+  assert.match(vrSupportMessage(false, false), /Meta Quest browser/i);
+  assert.match(vrSupportMessage(true, false), /Phone SBS/i);
+  assert.match(vrSupportMessage(true, true), /ready/i);
+});

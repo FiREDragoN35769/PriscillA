@@ -6,6 +6,11 @@ import JSZip from "jszip";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { identifyEdenBone } from "@/lib/edenRig";
 import { GardenPoseStudio } from "@/components/eden/GardenPoseStudio";
+import { GardenVrPanel } from "@/components/eden/GardenVrPanel";
+import {
+  dragSbsLook, initialSbsLook, sbsViewports, stereoEyeSeparation, vrActionForHit,
+  type GardenVrMode, type VrAction, type VrHit,
+} from "@/lib/gardenVr";
 import { applyLimbDrag, resetLimb } from "@/lib/gardenPoseEditor";
 import {
   cloneJoints, deletePoseFromLibrary, findPose, importPoseLibrary, listPoses, relaxedStandJoints,
@@ -77,6 +82,25 @@ async function removeStored(key: string): Promise<void> {
   });
 }
 const STAGE_BACKGROUND = 0xb9d9ea;
+type GardenXrSession = {
+  end(): Promise<void>;
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+  inputSources?: ArrayLike<{ gamepad?: { axes?: ArrayLike<number> } | null }>;
+};
+type GardenXrSystem = {
+  isSessionSupported(mode: string): Promise<boolean>;
+  requestSession(mode: string, options?: Record<string, unknown>): Promise<GardenXrSession>;
+};
+type SbsState = {
+  left: THREE.PerspectiveCamera;
+  right: THREE.PerspectiveCamera;
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  yaw: number;
+  pitch: number;
+  useTilt: boolean;
+};
 type SceneFurnitureEntry = { kind: FurnitureKind; x: number; z: number; yaw: number; existing: boolean; group?: THREE.Group };
 const baseMaterialColors = new WeakMap<THREE.Material, THREE.Color>();
 /** Scale material colors so Character brightness also changes unlit GLB materials. */
@@ -243,6 +267,17 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
   const scanGroup = useRef<THREE.Group | null>(null);
   const highlightRef = useRef<{ group: THREE.Group; marker: THREE.Mesh; line: THREE.Line } | null>(null);
   const dragPointer = useRef<{ id: number; x: number; y: number } | null>(null);
+  const [vrMode, setVrMode] = useState<GardenVrMode>("off");
+  const vrModeRef = useRef<GardenVrMode>("off");
+  const [vrPanelOpen, setVrPanelOpen] = useState(false);
+  const [xrSupported, setXrSupported] = useState<boolean | null>(null);
+  const [xrBusy, setXrBusy] = useState(false);
+  const xrSessionRef = useRef<GardenXrSession | null>(null);
+  const xrRigRef = useRef<THREE.Group | null>(null);
+  const sbsRef = useRef<SbsState | null>(null);
+  const vrSelectRef = useRef<((raycaster: THREE.Raycaster) => void) | null>(null);
+  const sbsInteractRef = useRef<(() => void) | null>(null);
+  const sbsPointer = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
   useEffect(() => {
     if (!assetPanel || !nativeFolders) return;
     if (!folderNames[assetPanel]) { setAvailable([]); setListError(""); return; }
@@ -525,6 +560,52 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     controls.target.set(0, 0.65, 0);
     controls.update();
     controlsRef.current = controls;
+    // Camera rig for headset locomotion. In normal and phone VR the rig stays
+    // at the origin; in Meta Quest WebXR the rig moves with the thumbstick.
+    const xrRig = new THREE.Group();
+    xrRig.name = "garden-vr-rig";
+    xrRig.add(camera);
+    scene.add(xrRig);
+    xrRigRef.current = xrRig;
+    renderer.xr.enabled = true;
+    const xrControllers = [renderer.xr.getController(0), renderer.xr.getController(1)];
+    const xrRayGeometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
+    for (const controller of xrControllers) {
+      const rayLine = new THREE.Line(
+        xrRayGeometry,
+        new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.65 }),
+      );
+      rayLine.scale.z = 2.5;
+      rayLine.name = "garden-vr-ray";
+      controller.add(rayLine);
+      controller.addEventListener("selectstart", () => {
+        if (!vrSelectRef.current) return;
+        controller.updateMatrixWorld(true);
+        const rotation = new THREE.Matrix4().extractRotation(controller.matrixWorld);
+        const raycaster = new THREE.Raycaster();
+        raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+        raycaster.ray.direction.set(0, 0, -1).applyMatrix4(rotation);
+        vrSelectRef.current(raycaster);
+      });
+      xrRig.add(controller);
+    }
+    // Stereo cameras for phone SBS point of view. Both eye pictures come from
+    // the same look direction with a small left and right eye offset.
+    const sbsLeft = new THREE.PerspectiveCamera(72, 1, 0.01, 10000);
+    const sbsRight = new THREE.PerspectiveCamera(72, 1, 0.01, 10000);
+    const defaultLook = initialSbsLook(
+      { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      { x: 0, y: 1, z: 0 },
+    );
+    sbsRef.current = {
+      left: sbsLeft,
+      right: sbsRight,
+      position: camera.position.clone(),
+      quaternion: new THREE.Quaternion().setFromEuler(new THREE.Euler(defaultLook.pitch, defaultLook.yaw, 0, "YXZ")),
+      yaw: defaultLook.yaw,
+      pitch: defaultLook.pitch,
+      useTilt: false,
+    };
     // Cyan highlight marker and segment for the selected limb. It sits over the
     // scene and does not touch the skinned mesh or its materials.
     const highlightGroup = new THREE.Group();
@@ -697,22 +778,109 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
     resize();
     const contextLost = (event: Event) => { event.preventDefault(); setStatus("Graphics context lost. Reopen the stage to restore rendering."); };
     renderer.domElement.addEventListener("webglcontextlost", contextLost);
-    let frame = 0;
+    const sbsRaycaster = new THREE.Raycaster();
+    const centerPoint = new THREE.Vector2(0, 0);
+    sbsInteractRef.current = () => {
+      const state = sbsRef.current;
+      if (!state) return;
+      state.left.updateMatrixWorld(true);
+      sbsRaycaster.setFromCamera(centerPoint, state.left);
+      vrSelectRef.current?.(sbsRaycaster);
+    };
+    const renderSbs = () => {
+      const state = sbsRef.current;
+      if (!state) return false;
+      const w = hostElement.clientWidth, h = hostElement.clientHeight;
+      if (!w || !h) return true;
+      const view = sbsViewports(w, h);
+      const baseQuaternion = state.useTilt
+        ? state.quaternion
+        : new THREE.Quaternion().setFromEuler(new THREE.Euler(state.pitch, state.yaw, 0, "YXZ"));
+      if (!state.useTilt) state.quaternion.copy(baseQuaternion);
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(baseQuaternion);
+      const halfIpd = stereoEyeSeparation() / 2;
+      const eyes: readonly [typeof view.left, THREE.PerspectiveCamera, number][] = [
+        [view.left, state.left, -1],
+        [view.right, state.right, 1],
+      ];
+      for (const [eye, cameraForEye, side] of eyes) {
+        cameraForEye.position.copy(state.position).addScaledVector(right, side * halfIpd);
+        cameraForEye.quaternion.copy(baseQuaternion);
+        cameraForEye.aspect = eye.width / eye.height;
+        cameraForEye.updateProjectionMatrix();
+        cameraForEye.updateMatrixWorld(true);
+        renderer.setViewport(eye.x, eye.y, eye.width, eye.height);
+        renderer.setScissor(eye.x, eye.y, eye.width, eye.height);
+        renderer.setScissorTest(true);
+        renderer.render(scene, cameraForEye);
+      }
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, w, h);
+      return true;
+    };
+    const xrLocomotion = (delta: number) => {
+      if (!renderer.xr.isPresenting) return;
+      const sources = xrSessionRef.current?.inputSources;
+      const rig = xrRigRef.current;
+      if (!sources || !rig) return;
+      for (const source of Array.from(sources)) {
+        const axes = source.gamepad?.axes;
+        if (!axes || axes.length < 2) continue;
+        const forwardAxis = axes.length >= 4 ? axes[3] : axes[1];
+        const turnAxis = axes.length >= 4 ? axes[2] : axes[0];
+        const forwardAmount = Math.abs(forwardAxis) > 0.2 ? -forwardAxis : 0;
+        if (forwardAmount) {
+          const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+          forward.y = 0;
+          if (forward.lengthSq() > 0.0001) {
+            forward.normalize();
+            rig.position.addScaledVector(forward, forwardAmount * delta * 1.3);
+          }
+        }
+        if (Math.abs(turnAxis) > 0.55) rig.rotation.y -= Math.sign(turnAxis) * delta * 1.6;
+      }
+    };
     const clock = new THREE.Clock();
     const animate = () => {
-      frame = requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.1);
       Object.values(mixers.current).forEach(mixer => mixer?.update(delta));
       motion.current?.update(delta);
       updateHighlight();
-      updateScout(delta);
+      if (renderer.xr.isPresenting) {
+        xrLocomotion(delta);
+        renderer.render(scene, camera);
+        return;
+      }
+      const vr = vrModeRef.current;
+      if (vr !== "sbs") updateScout(delta);
+      if (vr === "sbs" && renderSbs()) return;
       controls.update();
       renderer.render(scene, camera);
     };
-    animate();
+    renderer.setAnimationLoop(animate);
     setReady(true);
     return () => {
-      cancelAnimationFrame(frame); observer.disconnect();
+      renderer.setAnimationLoop(null);
+      observer.disconnect();
+      if (xrSessionRef.current) {
+        const session = xrSessionRef.current;
+        xrSessionRef.current = null;
+        void session.end().catch(() => undefined);
+      }
+      xrRigRef.current = null;
+      sbsRef.current = null;
+      sbsInteractRef.current = null;
+      vrSelectRef.current = null;
+      for (const controller of xrControllers) {
+        controller.traverse(child => {
+          const line = child as THREE.Line;
+          line.geometry?.dispose?.();
+          const material = line.material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(material)) material.forEach(item => item.dispose());
+          else material?.dispose?.();
+        });
+      }
+      scene.remove(xrRig);
       stopBrightness();
       window.removeEventListener("eden:flyby-start", startScout);
       window.removeEventListener("eden:flyby-stop", onStopScout);
@@ -1210,8 +1378,194 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
   const onLimbPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (dragPointer.current?.id === event.pointerId) dragPointer.current = null;
   };
+  vrSelectRef.current = (raycaster: THREE.Raycaster) => {
+    const hits: { distance: number; hit: VrHit }[] = [];
+    const body = models.current.body;
+    if (body) {
+      const inter = raycaster.intersectObject(body, true);
+      if (inter.length) hits.push({ distance: inter[0].distance, hit: { type: "companion" } });
+    }
+    if (scanGroup.current) {
+      const inter = raycaster.intersectObject(scanGroup.current, true);
+      if (inter.length) hits.push({ distance: inter[0].distance, hit: { type: "scan" } });
+    }
+    for (const entry of sceneFurniture.current) {
+      if (!entry.group) continue;
+      const inter = raycaster.intersectObject(entry.group, true);
+      if (inter.length) hits.push({ distance: inter[0].distance, hit: { type: "furniture", furniture: entry.kind } });
+    }
+    const floorPoint = new THREE.Vector3();
+    const floorHit = raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), floorPoint);
+    if (floorHit) hits.push({ distance: floorPoint.distanceTo(raycaster.ray.origin), hit: { type: "floor", x: floorPoint.x, z: floorPoint.z } });
+    hits.sort((a, b) => a.distance - b.distance);
+    if (!hits.length) return;
+    const action: VrAction = vrActionForHit(hits[0].hit);
+    if (action.type === "wave") {
+      const played = motion.current?.play("wave") ?? false;
+      setStatus(played ? "Waving to you." : "My arm rig cannot wave yet.");
+    } else if (action.type === "greet-scan") {
+      greetScan();
+    } else if (action.type === "sit") {
+      sitOnFurniture(action.furniture);
+    } else if (action.type === "walk") {
+      const moved = motion.current?.goTo(action.x, action.z) ?? false;
+      setStatus(moved ? "Walking to that spot." : "Load my 3D body first.");
+    }
+  };
+  const enterSbs = () => {
+    closeStudio();
+    const camera = cameraRef.current;
+    const state = sbsRef.current;
+    if (!camera || !state) { setStatus("The 3D stage is not ready yet."); return; }
+    const body = models.current.body;
+    const focus = body ? new THREE.Box3().setFromObject(body).getCenter(new THREE.Vector3()) : new THREE.Vector3(0, 0.95, 0);
+    state.position.copy(camera.position);
+    const look = initialSbsLook(
+      { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      { x: focus.x, y: focus.y, z: focus.z },
+    );
+    state.yaw = look.yaw;
+    state.pitch = look.pitch;
+    state.useTilt = false;
+    state.quaternion.setFromEuler(new THREE.Euler(look.pitch, look.yaw, 0, "YXZ"));
+    vrModeRef.current = "sbs";
+    setVrMode("sbs");
+    setVrPanelOpen(false);
+    if (controlsRef.current) controlsRef.current.enabled = false;
+    const ctor = (window as Window & { DeviceOrientationEvent?: { requestPermission?: () => Promise<string> } }).DeviceOrientationEvent;
+    if (ctor && typeof ctor.requestPermission === "function") void ctor.requestPermission().catch(() => undefined);
+    setStatus("Phone SBS POV is on. Move your phone or drag the screen to look. Tap an object to interact.");
+  };
+  const exitVr = () => {
+    const session = xrSessionRef.current;
+    if (session) {
+      xrSessionRef.current = null;
+      void session.end().catch(() => undefined);
+    }
+    vrModeRef.current = "off";
+    setVrMode("off");
+    if (controlsRef.current) controlsRef.current.enabled = !activeLimbRef.current;
+    setStatus("VR is off. Drag to orbit the camera again.");
+  };
+  const enterXr = async () => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    const xr = (navigator as Navigator & { xr?: GardenXrSystem }).xr;
+    if (!xr) {
+      setStatus("This browser has no WebXR. Open the app in the Meta Quest browser on Quest 3.");
+      return;
+    }
+    setXrBusy(true);
+    try {
+      const supported = await xr.isSessionSupported("immersive-vr");
+      setXrSupported(supported);
+      if (!supported) {
+        setStatus("Headset VR is not supported in this browser here. Use Phone SBS POV or open the app in the Meta Quest browser.");
+        return;
+      }
+      closeStudio();
+      const session = await xr.requestSession("immersive-vr", {
+        optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking"],
+      });
+      xrSessionRef.current = session;
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType("local-floor");
+      await renderer.xr.setSession(session as unknown as Parameters<typeof renderer.xr.setSession>[0]);
+      vrModeRef.current = "xr";
+      setVrMode("xr");
+      setVrPanelOpen(false);
+      if (controlsRef.current) controlsRef.current.enabled = false;
+      const rig = xrRigRef.current;
+      if (rig) { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); }
+      setStatus("Meta Quest VR is on. Point a controller at objects and press the trigger. Use the thumbstick to move and turn.");
+    } catch (error) {
+      setStatus("Could not start headset VR: " + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      setXrBusy(false);
+    }
+  };
+  const onSbsPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const state = sbsRef.current;
+    if (state?.useTilt) {
+      const euler = new THREE.Euler().setFromQuaternion(state.quaternion, "YXZ");
+      state.yaw = euler.y;
+      state.pitch = Math.max(-1.2, Math.min(1.2, euler.x));
+      state.useTilt = false;
+    }
+    sbsPointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+  };
+  const onSbsPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pointer = sbsPointer.current;
+    const state = sbsRef.current;
+    if (!pointer || pointer.id !== event.pointerId || !state) return;
+    const dx = event.clientX - pointer.x;
+    const dy = event.clientY - pointer.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) pointer.moved = true;
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+    const next = dragSbsLook({ yaw: state.yaw, pitch: state.pitch }, dx, dy);
+    state.yaw = next.yaw;
+    state.pitch = next.pitch;
+    state.useTilt = false;
+    state.quaternion.setFromEuler(new THREE.Euler(next.pitch, next.yaw, 0, "YXZ"));
+  };
+  const onSbsPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pointer = sbsPointer.current;
+    if (!pointer || pointer.id !== event.pointerId) return;
+    sbsPointer.current = null;
+    if (!pointer.moved) sbsInteractRef.current?.();
+  };
   useEffect(() => {
-    if (controlsRef.current) controlsRef.current.enabled = !activeLimb;
+    if (vrMode !== "sbs") return;
+    const onOrientation = (event: DeviceOrientationEvent) => {
+      const state = sbsRef.current;
+      if (!state || event.alpha == null || event.beta == null || event.gamma == null) return;
+      const alpha = THREE.MathUtils.degToRad(event.alpha);
+      const beta = THREE.MathUtils.degToRad(event.beta);
+      const gamma = THREE.MathUtils.degToRad(event.gamma);
+      const orient = THREE.MathUtils.degToRad(window.screen?.orientation?.angle ?? 0);
+      const euler = new THREE.Euler();
+      const zee = new THREE.Vector3(0, 0, 1);
+      const q0 = new THREE.Quaternion();
+      const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+      euler.set(beta, alpha, -gamma, "YXZ");
+      state.quaternion.setFromEuler(euler);
+      state.quaternion.multiply(q1);
+      state.quaternion.multiply(q0.setFromAxisAngle(zee, -orient));
+      state.useTilt = true;
+    };
+    window.addEventListener("deviceorientation", onOrientation);
+    return () => window.removeEventListener("deviceorientation", onOrientation);
+  }, [vrMode]);
+  useEffect(() => {
+    if (!ready) return;
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    const onSessionEnd = () => {
+      xrSessionRef.current = null;
+      if (vrModeRef.current === "xr") {
+        vrModeRef.current = "off";
+        setVrMode("off");
+        if (controlsRef.current) controlsRef.current.enabled = true;
+        setStatus("Headset VR ended.");
+      }
+    };
+    renderer.xr.addEventListener("sessionend", onSessionEnd);
+    return () => renderer.xr.removeEventListener("sessionend", onSessionEnd);
+  }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    const xr = (navigator as Navigator & { xr?: GardenXrSystem }).xr;
+    if (!xr) { setXrSupported(false); return; }
+    let alive = true;
+    void xr.isSessionSupported("immersive-vr")
+      .then(value => { if (alive) setXrSupported(value); })
+      .catch(() => { if (alive) setXrSupported(false); });
+    return () => { alive = false; };
+  }, [ready]);
+  useEffect(() => {
+    if (controlsRef.current) controlsRef.current.enabled = !activeLimb && vrModeRef.current === "off";
   }, [activeLimb]);
   useEffect(() => {
     const request = (event: Event) => {
@@ -1289,9 +1643,28 @@ export function EdenStage({ assetPanel, videoMode = false, mode = "radius", radi
   }, [ready]);
   return <section className="relative h-full min-h-0 overflow-hidden bg-black">
     <div ref={host} className="absolute inset-0 touch-none" />
-    {!videoMode && !studioOpen && !assetPanel && <button type="button" onClick={() => setStudioOpen(true)}
-      className="absolute left-2 top-2 z-20 rounded border border-amber-500 bg-black/80 px-3 py-1.5 text-xs font-semibold text-amber-100"
-      aria-label="Open Garden pose studio">Pose &amp; scene</button>}
+    {!videoMode && !studioOpen && !assetPanel && vrMode === "off" && !vrPanelOpen && <div className="absolute left-2 top-2 z-20 flex gap-1">
+      <button type="button" onClick={() => setStudioOpen(true)}
+        className="rounded border border-amber-500 bg-black/80 px-3 py-1.5 text-xs font-semibold text-amber-100"
+        aria-label="Open Garden pose studio">Pose &amp; scene</button>
+      <button type="button" onClick={() => setVrPanelOpen(true)}
+        className="rounded border border-cyan-400 bg-black/80 px-3 py-1.5 text-xs font-semibold text-cyan-100"
+        aria-label="Open VR options">VR</button>
+    </div>}
+    {vrPanelOpen && vrMode === "off" && <GardenVrPanel vrMode={vrMode} xrSupported={xrSupported} xrBusy={xrBusy}
+      status={status} onEnterSbs={enterSbs} onEnterXr={() => { void enterXr(); }} onExit={exitVr}
+      onClose={() => setVrPanelOpen(false)} />}
+    {vrMode === "sbs" && <div aria-label="Phone SBS look and interact"
+      className="absolute inset-0 z-20 touch-none" onPointerDown={onSbsPointerDown}
+      onPointerMove={onSbsPointerMove} onPointerUp={onSbsPointerUp} onPointerCancel={onSbsPointerUp}>
+      <div className="pointer-events-none absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-200 bg-cyan-300/40" />
+      <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/25" />
+      <p className="pointer-events-none absolute bottom-24 left-2 right-2 rounded bg-black/60 px-2 py-1 text-center text-[11px] text-cyan-100">Move your phone or drag to look. Tap an object to interact.</p>
+      {status && <p role="status" className="pointer-events-none absolute left-2 top-2 max-w-[55%] rounded bg-black/60 px-2 py-1 text-[10px] text-cyan-100">{status}</p>}
+    </div>}
+    {vrMode === "sbs" && <button type="button" onClick={exitVr}
+      className="absolute right-2 top-2 z-30 rounded border border-cyan-300 bg-black/80 px-3 py-1.5 text-xs font-semibold text-cyan-100"
+      aria-label="Exit phone VR">Exit VR</button>}
     {studioOpen && activeLimb && <div aria-label="Drag on the stage to move the selected limb"
       className="absolute inset-0 z-20 cursor-grab touch-none active:cursor-grabbing"
       onPointerDown={onLimbPointerDown} onPointerMove={onLimbPointerMove} onPointerUp={onLimbPointerUp} onPointerCancel={onLimbPointerUp} />}
