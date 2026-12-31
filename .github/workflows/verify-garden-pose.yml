@@ -25,5 +25,5 @@ jobs:
           node-version: "22"
       - run: node --test tests/gardenWorld.test.mjs
       - run: node --test tests/edenRig.test.mjs
-      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-audit --no-fund
       - run: npm run build
